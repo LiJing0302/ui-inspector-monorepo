@@ -257,7 +257,7 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({
     <div className="frame" data-role={source}>
       <div className="frame-label">
         <span className={`dot ${source === 'design' ? 'design-dot' : 'app-dot'}`} />
-        <span>{source === 'design' ? '设计稿' : '截图'}</span>
+        <span data-capture-source-label={source}>{source === 'design' ? '设计稿' : '截图'}</span>
         <span className="dim">
           {width}×{height}
         </span>

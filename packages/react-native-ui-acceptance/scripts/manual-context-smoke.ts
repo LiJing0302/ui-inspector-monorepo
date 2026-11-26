@@ -25,7 +25,11 @@ test('actual JS SDK attaches configured rules to capture/bundle/upload and leave
     return { ok: true, json: async () => ({ accepted: true }) };
   }) as any;
   try {
-    await UiAcceptanceModule.uploadBundle({ host: 'localhost', port: 1234 });
+    await assert.rejects(UiAcceptanceModule.uploadBundle({ host: 'localhost', port: 1234 }, { appName: ' ', appCarrier: 'app' }), /应用名称/);
+    await assert.rejects(UiAcceptanceModule.uploadBundle({ host: 'localhost', port: 1234 }, { appName: '商城', appCarrier: '' as any }), /应用载体/);
+    await UiAcceptanceModule.uploadBundle({ host: 'localhost', port: 1234 }, { appName: '海尔商城', appCarrier: 'miniprogram' });
+    assert.equal(state.uploaded.snapshot.appName, '海尔商城');
+    assert.equal(state.uploaded.snapshot.appCarrier, 'miniprogram');
     assert.deepEqual(state.uploaded.snapshot.acceptanceContext, context);
     UiAcceptanceModule.configureAcceptance(null);
     assert.equal((await UiAcceptanceModule.captureBundle()).snapshot.acceptanceContext?.design, undefined);

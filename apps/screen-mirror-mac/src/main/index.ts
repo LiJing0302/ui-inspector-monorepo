@@ -10,6 +10,8 @@ import { DesignBridge } from './bridge/designBridge';
 import { registerBridgeIpc } from './bridge/bridgeIpc';
 import { installSmAssetProtocol } from './protocol';
 import { initWorkspace } from './store/workspace';
+import { startFeishuSync } from './feishu/sync';
+import { loadFeishuEnvironment } from './feishu/credentials';
 import { registerVerifyIpc } from './verifyIpc';
 import { InspectorBridge } from './inspector/inspectorBridge';
 import type {
@@ -31,12 +33,14 @@ const RENDERER_DIST = path.join(here, '..', 'renderer');
 
 const isDev = !!process.env['ELECTRON_RENDERER_URL'];
 
-/**
- * 启动直通验收页：命令行 `--verify` 或环境变量 SM_VERIFY=1。
- * 验收页处于高频迭代期，不必每次都从投屏页点进去。
- */
-const startWithVerify =
-  process.argv.includes('--verify') || process.env['SM_VERIFY'] === '1';
+// Packaged installations have their own workspace, separate from the development app.
+// Respect an explicit user-data-dir for isolated runs and automated verification.
+if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'UI 验收助手'));
+}
+
+// The acceptance workspace is the default; retain an explicit mirror launch for debugging.
+const startWithMirror = process.argv.includes('--mirror') || process.env['SM_MIRROR'] === '1';
 
 // 静默 Chromium 后台联网噪音（组件更新/遥测）。大陆网络下访问 Google 会 SSL 握手失败打日志，
 // 但不影响任何功能（投屏走局域网 TCP / USB adb，不经 HTTPS）。
@@ -179,7 +183,8 @@ async function startAcceptanceReceiver(): Promise<void> {
 async function startBridge(): Promise<void> {
   if (!designBridge) return;
   try {
-    await designBridge.start();
+    // Isolated packaged smoke tests use a free port without disturbing a running app.
+    await designBridge.start(process.env.UI_ACCEPTANCE_TEST_BRIDGE_EPHEMERAL === '1' ? 0 : undefined);
   } catch (error) {
     console.error('[bridge] 启动失败：', (error as Error).message);
     pushBridgeEvent({ type: 'status', status: designBridge.status() });
@@ -333,6 +338,8 @@ ipcMain.handle('open-verify', (): void => {
 // ---------- 生命周期 ----------
 
 app.whenReady().then(async () => {
+  loadFeishuEnvironment(path.join(app.isPackaged ? app.getPath('userData') : app.getAppPath(), '.env'));
+  if (app.isPackaged) loadFeishuEnvironment(path.join(process.resourcesPath, 'resources', 'feishu.env'));
   // 开发模式下手动设置 Dock 图标（打包版走 build/icon.icns，electron-builder 自动生效）
   if (!app.isPackaged && process.platform === 'darwin') {
     app.dock?.setIcon(path.join(app.getAppPath(), 'build', 'icon.png'));
@@ -353,22 +360,24 @@ app.whenReady().then(async () => {
   });
 
   // 初始化 workspace：建目录 + 加载索引 + reconcile（索引有但目录没了的条目会被丢弃）
-  await initWorkspace().catch((error: unknown) => {
+  await initWorkspace(app.isPackaged ? path.join(process.resourcesPath, 'resources', 'sample-requirement') : undefined).catch((error: unknown) => {
     console.error('[workspace] 初始化失败：', (error as Error).message);
   });
 
-  if (startWithVerify) {
-    createVerifyWindow();
-  } else {
+  startFeishuSync();
+
+  if (startWithMirror) {
     createWindow();
+  } else {
+    createVerifyWindow();
   }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length > 0) return;
-    if (startWithVerify) {
-      createVerifyWindow();
-    } else {
+    if (startWithMirror) {
       createWindow();
+    } else {
+      createVerifyWindow();
     }
   });
 });

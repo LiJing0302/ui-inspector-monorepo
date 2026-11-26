@@ -9,12 +9,16 @@ import React, {
 
 import type { Rect, VerifySource } from '@shared/verify';
 import type { CanvasCapture } from '@shared/ipc';
+import WindowCaptureOverlay from './WindowCaptureOverlay';
 
 import { overlayOffsetFromDrag } from '../lib/compare';
+import { canvasAnnotationPoint, colorSamplePosition } from '../lib/annotation';
 import type {
   AnnotationPoint,
+  AnnotationSource,
   AnnotationTool,
   ColorSample,
+  PinnedColorSample,
   RasterAnnotation,
 } from '../lib/annotation';
 import { ZOOM_EPSILON, clampZoom, planFocus, shouldShowPixelGrid } from '../lib/zoom';
@@ -39,15 +43,8 @@ const DRAG_THRESHOLD = 4;
 export interface CanvasViewportHandle {
   /** 把某帧内的**逻辑矩形**平移/缩放到视口中央（未知帧或尺寸不可测时静默不动） */
   focusRect: (target: { source: VerifySource; rect: Rect }) => void;
-  /** 截取当前可见画布区域，供问题记录保存为图片 */
+  /** 截取当前窗口的可见区域，供问题记录保存为图片 */
   capture: () => Promise<CanvasCapture>;
-}
-
-interface CaptureSelection {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
 }
 
 interface CaptureRequest {
@@ -75,6 +72,7 @@ const VIEW_SIZE_TOLERANCE = 8;
 interface CanvasViewportProps {
   zoom: number;
   onZoomChange: (zoom: number) => void;
+  wheelZoomEnabled?: boolean;
   /**
    * 上一轮的取景（存在配对会话里）。给了就**不做首次居中**，直接落回原位 ——
    * 用户在图层列表里聚焦过某个节点、或自己把画布拖到了某处，切个 tab 回来
@@ -156,8 +154,11 @@ interface CanvasViewportProps {
   /** 顶部通用标注工具。空值时维持原有平移 / 节点点选行为。 */
   annotationTool?: AnnotationTool | null;
   annotations?: RasterAnnotation[];
-  onCreateAnnotation?: (kind: Exclude<AnnotationTool, 'picker'>, source: VerifySource, start: AnnotationPoint, end: AnnotationPoint) => void;
+  annotationColor: string;
+  onCreateAnnotation?: (kind: Exclude<AnnotationTool, 'picker'>, source: AnnotationSource, start: AnnotationPoint, end: AnnotationPoint, color: string, text?: string) => void;
   onPickColor?: (sample: ColorSample) => void;
+  pinnedColors: PinnedColorSample[];
+  onClearPinnedColor?: (id: string) => void;
   children: React.ReactNode;
 }
 
@@ -187,6 +188,7 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
     {
       zoom,
       onZoomChange,
+      wheelZoomEnabled = true,
       initialView = null,
       onViewChange,
       frames,
@@ -204,8 +206,11 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
       measures,
       annotationTool,
       annotations,
+      annotationColor,
       onCreateAnnotation,
       onPickColor,
+      pinnedColors,
+      onClearPinnedColor,
       children,
     },
     ref,
@@ -219,12 +224,54 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
     const [tx, setTx] = useState(initialView?.tx ?? 0);
     const [ty, setTy] = useState(initialView?.ty ?? 0);
     const [panning, setPanning] = useState(false);
+    const [spacePanning, setSpacePanning] = useState(false);
+    const spacePanningRef = useRef(false);
     const [aligningOverlay, setAligningOverlay] = useState(false);
     const [captureActive, setCaptureActive] = useState(false);
-    const [captureSelection, setCaptureSelection] = useState<CaptureSelection | null>(null);
     const [natural, setNatural] = useState({ w: 0, h: 0 });
     const [draftAnnotation, setDraftAnnotation] = useState<RasterAnnotation | null>(null);
+    const [textDraft, setTextDraft] = useState<{ source: AnnotationSource; point: AnnotationPoint; color: string; x: number; y: number; value: string } | null>(null);
+    const cancelTextRef = useRef(false);
     const [colorPreview, setColorPreview] = useState<(ColorSample & { clientX: number; clientY: number }) | null>(null);
+    const [pinnedPositions, setPinnedPositions] = useState<Record<string, AnnotationPoint>>({});
+
+    useEffect(() => {
+      if (!textDraft) return;
+      const cancelOnMouseDown = (event: MouseEvent) => {
+        const target = event.target;
+        const toolButton = target instanceof Element && target.closest('[data-annotation-tool]');
+        if (event.button !== 2 && !(event.button === 0 && toolButton)) return;
+        cancelTextRef.current = true;
+        setTextDraft(null);
+      };
+      window.addEventListener('mousedown', cancelOnMouseDown, true);
+      return () => window.removeEventListener('mousedown', cancelOnMouseDown, true);
+    }, [Boolean(textDraft)]);
+
+    useLayoutEffect(() => {
+      const update = () => {
+        const container = containerRef.current;
+        const next: Record<string, AnnotationPoint> = {};
+        if (container) {
+          const viewport = container.getBoundingClientRect();
+          for (const pin of pinnedColors) {
+            const frame = contentRef.current?.querySelector<HTMLElement>(`.frame-content[data-frame="${pin.source}"]`);
+            const definition = frames.find(item => item.source === pin.source);
+            const point = frame && definition && colorSamplePosition(pin.point, frame.getBoundingClientRect(), viewport, definition.logicalWidth);
+            if (point) next[pin.id] = point;
+          }
+        }
+        setPinnedPositions(current => {
+          const keys = Object.keys(next);
+          return keys.length === Object.keys(current).length && keys.every(key => current[key]?.x === next[key].x && current[key]?.y === next[key].y) ? current : next;
+        });
+      };
+      update();
+      const observer = new ResizeObserver(update);
+      if (containerRef.current) observer.observe(containerRef.current);
+      window.addEventListener('resize', update);
+      return () => { observer.disconnect(); window.removeEventListener('resize', update); };
+    }, [pinnedColors, frames, tx, ty, zoom, natural]);
 
     // 最新值镜像，供原生（非 React）事件监听闭包读取
     const zoomRef = useRef(zoom);
@@ -256,6 +303,10 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
     const suppressClickRef = useRef(false);
     const captureRequestRef = useRef<CaptureRequest | null>(null);
     const didInitRef = useRef(false);
+    useEffect(() => () => {
+      captureRequestRef.current?.reject(new Error('截图已取消'));
+      captureRequestRef.current = null;
+    }, []);
 
     // 测量内容自然尺寸（transform 不影响布局盒，offsetWidth 即自然尺寸）
     useEffect(() => {
@@ -334,8 +385,6 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
           if (!container) throw new Error('画布尚未就绪');
           if (captureRequestRef.current) throw new Error('已有一个画布截取正在进行');
           setCaptureActive(true);
-          setCaptureSelection(null);
-          container.focus({ preventScroll: true });
           return new Promise<CanvasCapture>((resolve, reject) => {
             captureRequestRef.current = { resolve, reject };
           });
@@ -420,6 +469,7 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
       if (!el) return;
       const onWheel = (e: WheelEvent) => {
         e.preventDefault();
+        if (!wheelZoomEnabled) return;
         const rect = el.getBoundingClientRect();
         const cx = e.clientX - rect.left;
         const cy = e.clientY - rect.top;
@@ -433,7 +483,7 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
       };
       el.addEventListener('wheel', onWheel, { passive: false });
       return () => el.removeEventListener('wheel', onWheel);
-    }, []);
+    }, [wheelZoomEnabled]);
 
     const frameAtPoint = (clientX: number, clientY: number) => {
       const framesInDom = Array.from(
@@ -481,7 +531,7 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
     };
 
     const handleAnnotationHover = (event: React.MouseEvent<HTMLDivElement>) => {
-      if (annotationTool !== 'picker') {
+      if (annotationTool !== 'picker' || spacePanningRef.current || panning) {
         if (colorPreview) setColorPreview(null);
         return;
       }
@@ -513,81 +563,94 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
       if (annotationTool !== 'picker') setColorPreview(null);
     }, [annotationTool]);
 
+    useEffect(() => {
+      if (!annotationTool) return;
+      const release = () => {
+        spacePanningRef.current = false;
+        setSpacePanning(false);
+      };
+      const onSpaceDown = (event: KeyboardEvent) => {
+        if (event.code !== 'Space' || event.metaKey || event.ctrlKey || event.altKey) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]') ||
+            (target?.closest('button, a, summary, [role="button"]') && !target.closest('.annotation-floating-toolbar'))) return;
+        const modal = document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]');
+        if (modal && (!containerRef.current || !modal.contains(containerRef.current) || !target || !modal.contains(target))) return;
+        event.preventDefault();
+        if (spacePanningRef.current) return;
+        spacePanningRef.current = true;
+        setSpacePanning(true);
+        setColorPreview(null);
+      };
+      const onSpaceUp = (event: KeyboardEvent) => {
+        if (event.code !== 'Space' || !spacePanningRef.current) return;
+        event.preventDefault();
+        release();
+      };
+      window.addEventListener('keydown', onSpaceDown);
+      window.addEventListener('keyup', onSpaceUp);
+      window.addEventListener('blur', release);
+      return () => {
+        window.removeEventListener('keydown', onSpaceDown);
+        window.removeEventListener('keyup', onSpaceUp);
+        window.removeEventListener('blur', release);
+        release();
+      };
+    }, [Boolean(annotationTool)]);
+
     const onMouseDown = (e: React.MouseEvent) => {
       if (e.button !== 0) return;
 
-      if (captureActive || captureRequestRef.current) {
-        const container = containerRef.current;
-        if (!container) return;
+      if (textDraft) {
         e.preventDefault();
         e.stopPropagation();
-        const containerRect = container.getBoundingClientRect();
-        const clampX = (value: number): number => Math.max(0, Math.min(containerRect.width, value));
-        const clampY = (value: number): number => Math.max(0, Math.min(containerRect.height, value));
-        const startX = clampX(e.clientX - containerRect.left);
-        const startY = clampY(e.clientY - containerRect.top);
-        const request = captureRequestRef.current;
-        if (!request) return;
-
-        let latestSelection: CaptureSelection = { x: startX, y: startY, width: 0, height: 0 };
-        setCaptureSelection(latestSelection);
-        const move = (event: MouseEvent) => {
-          const endX = clampX(event.clientX - containerRect.left);
-          const endY = clampY(event.clientY - containerRect.top);
-          latestSelection = {
-            x: Math.min(startX, endX),
-            y: Math.min(startY, endY),
-            width: Math.abs(endX - startX),
-            height: Math.abs(endY - startY),
-          };
-          setCaptureSelection(latestSelection);
-        };
-        const up = async () => {
-          window.removeEventListener('mousemove', move);
-          window.removeEventListener('mouseup', up);
-          suppressClickRef.current = true;
-          captureRequestRef.current = null;
-          setCaptureActive(false);
-          setCaptureSelection(null);
-          if (latestSelection.width < DRAG_THRESHOLD || latestSelection.height < DRAG_THRESHOLD) {
-            request.reject(new Error('请在画布上拖拽选择截取区域'));
-            return;
-          }
-          try {
-            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-            const capture = await window.api.verify.captureCanvas({
-              x: containerRect.left + latestSelection.x,
-              y: containerRect.top + latestSelection.y,
-              width: latestSelection.width,
-              height: latestSelection.height,
-            });
-            request.resolve(capture);
-          } catch (cause) {
-            request.reject(cause instanceof Error ? cause : new Error('截取画布失败'));
-          }
-        };
-        window.addEventListener('mousemove', move);
-        window.addEventListener('mouseup', up);
+        // Blur commits the existing text; consume this click instead of starting another editor.
+        containerRef.current?.focus({ preventScroll: true });
+        setTextDraft(null);
+        suppressClickRef.current = true;
         return;
       }
 
-      if (annotationTool) {
-        const frame = frameAtPoint(e.clientX, e.clientY);
-        if (!frame) return;
+      const temporaryPan = Boolean(annotationTool && spacePanningRef.current);
+      if (temporaryPan) {
         e.preventDefault();
         e.stopPropagation();
         containerRef.current?.focus({ preventScroll: true });
-        const source = (frame.element.dataset.frame ?? 'design') as VerifySource;
-        const frameDefinition = frames.find((item) => item.source === source);
-        if (!frameDefinition || frame.rect.width <= 0 || frame.rect.height <= 0) return;
-        const start = pointInFrame(e.clientX, e.clientY, frame.rect, frameDefinition.logicalWidth, frame.rect.height / frame.rect.width * frameDefinition.logicalWidth);
+      }
 
+      if (annotationTool && !temporaryPan) {
+        const viewport = containerRef.current?.getBoundingClientRect();
+        if (!viewport) return;
         if (annotationTool === 'picker') {
-          onPickColor?.({
-            source,
-            color: sampleColor(source, e.clientX, e.clientY),
-            point: start,
-          });
+          const frame = frameAtPoint(e.clientX, e.clientY);
+          if (!frame) return;
+          const source = (frame.element.dataset.frame ?? 'design') as VerifySource;
+          const frameDefinition = frames.find(item => item.source === source);
+          if (!frameDefinition || frame.rect.width <= 0 || frame.rect.height <= 0) return;
+          const point = pointInFrame(e.clientX, e.clientY, frame.rect, frameDefinition.logicalWidth,
+            frame.rect.height / frame.rect.width * frameDefinition.logicalWidth);
+          e.preventDefault();
+          e.stopPropagation();
+          containerRef.current?.focus({ preventScroll: true });
+          onPickColor?.({ source, color: sampleColor(source, e.clientX, e.clientY), point });
+          suppressClickRef.current = true;
+          return;
+        }
+
+        e.preventDefault();
+        e.stopPropagation();
+        containerRef.current?.focus({ preventScroll: true });
+        const source = 'canvas' as const;
+        const pointAt = (clientX: number, clientY: number) => canvasAnnotationPoint(
+          { x: clientX - viewport.left, y: clientY - viewport.top },
+          { x: txRef.current, y: tyRef.current },
+          zoomRef.current,
+        );
+        const start = pointAt(e.clientX, e.clientY);
+
+        if (annotationTool === 'text') {
+          cancelTextRef.current = false;
+          setTextDraft({ source, point: start, color: annotationColor, x: e.clientX - viewport.left, y: e.clientY - viewport.top, value: '' });
           suppressClickRef.current = true;
           return;
         }
@@ -599,25 +662,20 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
             moved = true;
           }
           if (moved) {
-            const end = pointInFrame(
-              event.clientX,
-              event.clientY,
-              frame.rect,
-              frameDefinition.logicalWidth,
-              (frame.rect.height / frame.rect.width) * frameDefinition.logicalWidth,
-            );
+            const end = pointAt(event.clientX, event.clientY);
             setDraftAnnotation({
               id: 'draft-annotation',
               kind,
               source,
               start,
               end,
+              color: annotationColor,
             });
           }
         };
         const up = (event: MouseEvent) => {
-          const end = pointInFrame(event.clientX, event.clientY, frame.rect, frameDefinition.logicalWidth, frame.rect.height / frame.rect.width * frameDefinition.logicalWidth);
-          if (moved && onCreateAnnotation) onCreateAnnotation(kind, source, start, end);
+          const end = pointAt(event.clientX, event.clientY);
+          if (moved && onCreateAnnotation) onCreateAnnotation(kind, source, start, end, annotationColor);
           setDraftAnnotation(null);
           suppressClickRef.current = true;
           window.removeEventListener('mousemove', move);
@@ -689,14 +747,19 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
           setTy(startTy + dy);
         }
       };
-      const up = () => {
-        if (moved) suppressClickRef.current = true;
+      const up = (event?: MouseEvent) => {
+        if (event && (moved || (temporaryPan && containerRef.current?.contains(event.target as Node)))) {
+          suppressClickRef.current = true;
+        }
         setPanning(false);
         window.removeEventListener('mousemove', move);
         window.removeEventListener('mouseup', up);
+        window.removeEventListener('blur', cancel);
       };
+      const cancel = () => up();
       window.addEventListener('mousemove', move);
       window.addEventListener('mouseup', up);
+      window.addEventListener('blur', cancel);
     };
 
     const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -720,6 +783,7 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
 
     // Overlay clicks (including a short press) never reach the node-selection layer.
     const onClickCapture = (e: React.MouseEvent) => {
+      if ((e.target as Element).closest('.color-picker-preview.pinned')) return;
       if (overlay || suppressClickRef.current) {
         e.stopPropagation();
         e.preventDefault();
@@ -746,7 +810,7 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
     return (
       <div
         ref={containerRef}
-        className={`canvas-scroll${panning ? ' panning' : ''}${aligningOverlay ? ' aligning-overlay' : ''}${captureActive ? ' capture-mode' : ''}`}
+        className={`canvas-scroll${panning ? ' panning' : ''}${spacePanning ? ' space-panning' : ''}${aligningOverlay ? ' aligning-overlay' : ''}`}
         tabIndex={0}
         aria-label={overlay ? '叠图画布，截图内拖动截图，截图外平移画布，方向键微调截图' : '验收画布'}
         onMouseDown={onMouseDown}
@@ -776,22 +840,52 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
           measures={overlay ? [] : measures}
           annotations={draftAnnotation ? [...(annotations ?? []), draftAnnotation] : annotations}
         />
-        {captureActive && captureSelection && (
-          <div
-            className="canvas-capture-selection"
-            style={{
-              left: captureSelection.x,
-              top: captureSelection.y,
-              width: captureSelection.width,
-              height: captureSelection.height,
+        {textDraft && (
+          <textarea
+            autoFocus
+            className="canvas-text-editor"
+            aria-label="输入标注文字"
+            placeholder="输入文字"
+            rows={2}
+            value={textDraft.value}
+            style={{ left: textDraft.x, top: textDraft.y, color: textDraft.color }}
+            onMouseDown={event => event.stopPropagation()}
+            onClick={event => event.stopPropagation()}
+            onChange={event => setTextDraft(current => current ? { ...current, value: event.target.value } : null)}
+            onKeyDown={event => {
+              event.stopPropagation();
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelTextRef.current = true;
+                setTextDraft(null);
+              } else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.currentTarget.blur();
+              }
             }}
-          >
-            <span>释放鼠标完成截取</span>
-          </div>
+            onBlur={() => {
+              const text = textDraft.value.trim();
+              if (!cancelTextRef.current && text) {
+                onCreateAnnotation?.('text', textDraft.source, textDraft.point, textDraft.point, textDraft.color, text);
+              }
+              setTextDraft(null);
+            }}
+          />
         )}
-        {captureActive && !captureSelection && (
-          <div className="canvas-capture-hint">在画布上拖拽选择截取区域</div>
-        )}
+        {captureActive && <WindowCaptureOverlay
+          onComplete={capture => {
+            const request = captureRequestRef.current;
+            captureRequestRef.current = null;
+            setCaptureActive(false);
+            request?.resolve(capture);
+          }}
+          onCancel={error => {
+            const request = captureRequestRef.current;
+            captureRequestRef.current = null;
+            setCaptureActive(false);
+            request?.reject(error);
+          }}
+        />}
         {colorPreview && (
           <div
             className="color-picker-preview"
@@ -805,6 +899,24 @@ const CanvasViewport = forwardRef<CanvasViewportHandle, CanvasViewportProps>(
             </span>
           </div>
         )}
+        {pinnedColors.map(pin => {
+          const position = pinnedPositions[pin.id];
+          if (!position) return null;
+          return <React.Fragment key={pin.id}>
+            <span className="color-picker-pin-point" aria-hidden="true" style={{ left: position.x, top: position.y }} />
+            <div className="color-picker-preview pinned" role="group" aria-label={`固定颜色 ${pin.color}，${pin.source === 'design' ? '设计稿' : '截图'}`}
+              style={{ left: position.x + 14, top: position.y + 14 }}>
+              <span className="color-picker-preview-swatch" style={{ backgroundColor: pin.color }} />
+              <span className="color-picker-preview-value">
+                <strong>{pin.color}</strong>
+                <small>{pin.source === 'design' ? '设计稿' : '截图'}</small>
+              </span>
+              <button type="button" className="color-picker-pin-close" aria-label={`移除固定颜色 ${pin.color}`} title="移除固定颜色"
+                onMouseDown={event => event.stopPropagation()}
+                onClick={event => { event.stopPropagation(); onClearPinnedColor?.(pin.id); }}>×</button>
+            </div>
+          </React.Fragment>;
+        })}
         <div ref={contentRef} className={`canvas-viewport${overlay ? ' overlay-viewport' : ''}`} style={viewportStyle}>
           {/* `overlay` 类只影响布局（两帧的摆法），观感在 FrameRaster。
               挂在这里而不是让 NodeCanvas 自己判断：两帧必须**同时**改变摆法，

@@ -22,3 +22,7 @@ export function appSnapshotUrl(
 ): string {
   return `sm-asset://asset/${encodeURIComponent(requirementId)}/app/${encodeURIComponent(snapshotId)}/${encodeURIComponent(fileName)}`;
 }
+
+export function issueImageUrl(requirementId: string, issueId: string, fileName: string): string {
+  return `sm-asset://asset/${encodeURIComponent(requirementId)}/issue/${encodeURIComponent(issueId)}/${encodeURIComponent(fileName)}`;
+}

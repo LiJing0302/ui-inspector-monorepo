@@ -1,19 +1,10 @@
-/**
- * SDK 的公开面只有两样东西：
- *
- * ① **能力** —— 连接与上传（`UiAcceptanceModule` 与它周围那几个纯函数）；
- * ② **浮层验收绘制** —— `UiAcceptanceBoundsOverlay` + `useUiAcceptanceSelection`
- *    + `geometry` 里那组几何纯函数。
- *
- * 工具条、弹窗这类**产品界面不在 SDK 里**：几个按钮、什么颜色、放哪个角落、要不要把
- * Mac 地址落盘，都是宿主 App 自己的事。曾经的 `UiAcceptanceFloatingButton` /
- * `UiAcceptanceLanDialog` 已迁出（2026-09-24），App 侧见
- * `src/components/uiAcceptance/`。
- *
- * 这么切还有一个工程上的好处：SDK 里的界面组件一旦被 App 引用，任何一次样式改动都要
- * 走「重新打包 → 升依赖 → 重装」；而它本身又不含任何需要原生支持的东西，放在 SDK 里
- * 只是把宿主的迭代速度绑在了发版上。
- */
+/** Low-level APIs remain available; the development client and UI provide a simpler integration. */
+export { AcceptanceClient, createAcceptanceClient } from './client/AcceptanceClient';
+export type { AcceptanceClientOptions, AcceptanceClientStage, AcceptanceUploadHooks } from './client/AcceptanceClient';
+export { AcceptanceError } from './client/errors';
+export type { AcceptanceErrorCode } from './client/errors';
+export { AcceptanceDevTools } from './client/AcceptanceDevTools';
+export type { AcceptanceDevToolsProps, AcceptanceAddressStorage } from './client/AcceptanceDevTools';
 export { default as UiAcceptanceModule } from "./uiAcceptanceModule";
 export type { AcceptanceContext, AcceptanceDesignContract, AcceptanceLength, AcceptanceRule, AcceptanceRules } from './protocol';
 export {

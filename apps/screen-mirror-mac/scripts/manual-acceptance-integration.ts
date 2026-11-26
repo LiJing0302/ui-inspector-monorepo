@@ -7,7 +7,9 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { registerVerifyIpc, buildPairViews } from '../src/main/verifyIpc';
 import { createRequirement, getRequirement, initWorkspace } from '../src/main/store/workspace';
-import { appSnapshotDir } from '../src/main/store/paths';
+import { appSnapshotDir, issueDir, issueImagePath } from '../src/main/store/paths';
+import { resolveAssetRequest } from '../src/main/protocol';
+import { issueImageUrl } from '../src/renderer/src/lib/assets';
 import { importFigmaPackage } from '../src/main/importer/figmaImport';
 import { validateSdkSnapshotEnvelope } from '../src/types/acceptance';
 import { buildManualFields, manualEvidence } from '../src/renderer/src/lib/manualAcceptance';
@@ -45,7 +47,7 @@ try {
     design: { width: 999, height: 999, unitsPerPoint: 3, rules: { width: { scale: 'fixed', rounding: 'logical-integer' } } } };
   const screenshot = png(1200, 2400); // Deliberately different from the 1080px adaptation window.
   const envelope: any = { protocol: 'ui-acceptance-sdk-v2', captureId: 'integration', sdkVersion: 'test',
-    snapshot: { platform: 'android', source: 'react-native-ui-acceptance', timestamp: Date.now(), windowWidth: 1080, windowHeight: 2400,
+    snapshot: { appName: '海尔商城', appCarrier: 'miniprogram', platform: 'android', source: 'react-native-ui-acceptance', timestamp: Date.now(), windowWidth: 1080, windowHeight: 2400,
       density: 3, densityDpi: 480, acceptanceContext: context, collection: { profile: 'acceptance-full' }, nodes: [
         { nodeId: 'button-native', treePath: '0', parentId: null, className: 'View', x: 46, y: 288, width: 288, height: 127, depth: 0, index: 0, visible: true,
           style: null, hasVisualContent: false, text: null, textStyle: null,
@@ -57,17 +59,33 @@ try {
   validateSdkSnapshotEnvelope(envelope);
   const receiver: any = { waitForUpload: async () => ({ envelope, screenshot }) };
   registerVerifyIpc(receiver);
+  const ownersRequirement = await invoke('verify:req-create', { name: '前端负责人', frontendOwners: [
+    { platform: ' H5 ', owner: ' 张三 ' }, { platform: '小程序', owner: '李四' }, { platform: 'App', owner: '' },
+  ] });
+  assert.equal(ownersRequirement.frontendPlatform, 'APP');
+  assert.deepEqual(ownersRequirement.frontendOwners, [{ platform: 'H5', owner: '张三' }, { platform: '小程序', owner: '李四' }]);
+  await invoke('verify:req-update', { id: ownersRequirement.id, name: '前端负责人', frontendPlatform: 'H5', frontendOwners: [
+    { platform: 'App', owner: '王五' }, { platform: '鸿蒙', owner: '赵六' },
+  ] });
+  assert.equal((await getRequirement(ownersRequirement.id))!.frontendPlatform, 'H5');
+  assert.deepEqual((await getRequirement(ownersRequirement.id))!.frontendOwners,
+    [{ platform: 'App', owner: '王五' }, { platform: '鸿蒙', owner: '赵六' }]);
+  await invoke('verify:req-delete', ownersRequirement.id);
   const capture = await invoke('verify:capture-android', { requirementId: req.id, transport: 'lan' });
   let stored = (await getRequirement(req.id))!;
   const saved = stored.appSnapshots[0];
   const diskMeta = JSON.parse(await readFile(path.join(appSnapshotDir(req.id, saved.id), 'meta.json'), 'utf8'));
   assert.deepEqual(diskMeta.acceptanceContext, context);
+  assert.equal(saved.appName, '海尔商城');
+  assert.equal(diskMeta.appCarrier, 'miniprogram');
   assert.equal(diskMeta.sdkVersion, 'test');
   assert.equal(diskMeta.devicePageWidth, 360);
   assert.equal(diskMeta.width, 400); // Screenshot canvas width remains independent.
   const diskNodes = JSON.parse(await readFile(path.join(appSnapshotDir(req.id, saved.id), 'nodes.json'), 'utf8'));
   assert.equal(diskNodes[0].acceptanceRules.height.scale, 'width');
   assert.equal(saved.id, capture.snapshotId);
+  await assert.rejects(invoke('verify:snapshot-identity', { requirementId: req.id, snapshotId: saved.id, appName: ' ', appCarrier: 'app', platform: 'android' }), /应用信息无效/);
+  await assert.rejects(invoke('verify:snapshot-identity', { requirementId: req.id, snapshotId: saved.id, appName: '测试', appCarrier: 'app', platform: 'ios' }), /系统平台由采集设备决定/);
   const pair = await invoke('verify:pair-save', { requirementId: req.id, designAssetId: stored.designAssets[0].id, appSnapshotId: saved.id });
   stored = (await getRequirement(req.id))!;
   const view = (await buildPairViews(stored))[0];
@@ -102,11 +120,50 @@ try {
   const issue = await invoke('verify:issue-save', { requirementId: req.id, pairId: pair.id, source: 'both', position: null,
     nodeId: 'button', designNodeId: 'button', appNodeId: diskNodes[0].nodeId, severity: 'P2', description: '检查间距', acceptanceEvidence: evidence });
   assert.equal((await getRequirement(req.id))!.issues[0].acceptanceEvidence, evidence);
+  assert.deepEqual([issue.appName, issue.appCarrier, issue.platform], ['海尔商城', 'miniprogram', 'android']);
+  await invoke('verify:snapshot-identity', { requirementId: req.id, snapshotId: saved.id, appName: '智家', appCarrier: 'app', platform: 'android' });
+  assert.deepEqual([(await getRequirement(req.id))!.issues[0].appName, issue.appCarrier], ['海尔商城', 'miniprogram']);
   assert.equal((await getRequirement(req.id))!.issues[0].appNodeId, groups.app.anchor.nodeId);
   assert.equal((await getRequirement(req.id))!.issues[0].designNodeId, groups.design.anchor.id);
   const { acceptanceEvidence: _evidence, ...editInput } = issue;
   await invoke('verify:issue-save', { ...editInput, description: '补充描述' });
   assert.equal((await getRequirement(req.id))!.issues[0].acceptanceEvidence, evidence);
+  // Multiple issue screenshots survive persistence, replacement and deletion; old single images remain compatible.
+  const imageInput = (width: number, height: number) => ({ dataUrl: `data:image/png;base64,${png(width, height).toString('base64')}`, width, height });
+  const baseIssue = { requirementId: req.id, pairId: pair.id, source: 'general', position: null,
+    nodeId: null, severity: 'P2', description: '多个截图' };
+  assert.equal(await invoke('verify:issue-images-supported', null), true);
+  const multi = await invoke('verify:issue-save', { ...baseIssue, images: [imageInput(12, 10), imageInput(8, 6)] });
+  assert.equal(multi.images.length, 2);
+  assert.notEqual(multi.images[0].fileName, multi.images[1].fileName);
+  for (const image of multi.images) {
+    const file = issueImagePath(req.id, multi.id, image.fileName);
+    assert.ok((await readFile(file)).length > 0);
+    const resolved = resolveAssetRequest(issueImageUrl(req.id, multi.id, image.fileName));
+    assert.equal(resolved?.absolutePath, file);
+    assert.equal(resolved?.contentType, 'image/png');
+  }
+  const savedMulti = (await getRequirement(req.id))!.issues.find(item => item.id === multi.id)!;
+  assert.equal(savedMulti.images?.length, 2);
+  assert.equal(savedMulti.acceptanceEvidence, undefined);
+  const oldFiles = multi.images.map((image: { fileName: string }) => issueImagePath(req.id, multi.id, image.fileName));
+  const replacement = await invoke('verify:issue-save', { ...baseIssue, id: multi.id, images: [imageInput(5, 4)] });
+  assert.equal(replacement.images.length, 1);
+  for (const file of oldFiles) await assert.rejects(readFile(file), { code: 'ENOENT' });
+  assert.ok((await readFile(issueImagePath(req.id, multi.id, replacement.images[0].fileName))).length > 0);
+  await assert.rejects(invoke('verify:issue-save', { ...baseIssue, id: multi.id, images: [imageInput(3, 3), { dataUrl: 'bad' }] }));
+  assert.equal((await getRequirement(req.id))!.issues.find(item => item.id === multi.id)!.images?.length, 1);
+  const legacy = await invoke('verify:issue-save', { ...baseIssue, image: imageInput(4, 4) });
+  assert.ok(legacy.image);
+  await invoke('verify:issue-save', { ...baseIssue, id: legacy.id, description: '保留旧图片' });
+  assert.ok((await getRequirement(req.id))!.issues.find(item => item.id === legacy.id)!.image);
+  const migrated = await invoke('verify:issue-save', { ...baseIssue, id: legacy.id, images: [imageInput(2, 2)] });
+  assert.equal(migrated.image, undefined);
+  await assert.rejects(readFile(issueImagePath(req.id, legacy.id)), { code: 'ENOENT' });
+  await invoke('verify:issue-delete', multi.id);
+  await assert.rejects(readFile(issueImagePath(req.id, multi.id, replacement.images[0].fileName)), { code: 'ENOENT' });
+  await invoke('verify:issue-delete', legacy.id);
+  await assert.rejects(readFile(path.join(issueDir(req.id, legacy.id), migrated.images[0].fileName)), { code: 'ENOENT' });
   console.log('PASS: 插件 schema → 导入 → SDK 采集 → meta/nodes 落盘 → 两侧独立汇总 → 逻辑单位比较 → 原始节点与来源证据保存');
 } catch (error) { failed = true; console.error(error); }
 finally {

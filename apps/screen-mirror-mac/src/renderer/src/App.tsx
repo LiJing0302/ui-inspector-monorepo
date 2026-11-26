@@ -21,6 +21,7 @@ type View = { name: 'requirements' } | { name: 'workspace'; requirementId: strin
 const App: React.FC = () => {
   const [view, setView] = useState<View>({ name: 'requirements' });
   const [currentName, setCurrentName] = useState<string>('');
+  const [headerCenter, setHeaderCenter] = useState<HTMLDivElement | null>(null);
 
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus | null>(null);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
@@ -101,6 +102,7 @@ const App: React.FC = () => {
             )}
           </nav>
         </div>
+        <div className="header-center" ref={setHeaderCenter} />
         <div className="header-right">
           <BridgeChip status={bridgeStatus} pending={bridgePending} onToggle={toggleBridge} />
           <span className="view-tag">{view.name === 'requirements' ? '需求' : '验收工作台'}</span>
@@ -116,6 +118,7 @@ const App: React.FC = () => {
       {view.name === 'workspace' && (
         <VerifyWorkspacePage
           requirementId={view.requirementId}
+          headerCenter={headerCenter}
           onBack={goRequirements}
           onNameChange={setCurrentName}
           reloadToken={reloadToken}

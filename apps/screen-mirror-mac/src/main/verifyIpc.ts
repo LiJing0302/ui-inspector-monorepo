@@ -5,8 +5,8 @@
  * 否则 `invoke` 会直接 reject 且错误信息很难定位。这里统一只返回纯数据。
  */
 
-import { BrowserWindow, dialog, ipcMain, nativeImage } from 'electron';
-import { rm } from 'node:fs/promises';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage } from 'electron';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -32,6 +32,10 @@ import type {
   TestAiConfigInput,
 } from '../types/aiAcceptance';
 import { getAiConfigStatus, loadAiConfig, saveAiConfig, testAiConnection } from './acceptance/ai';
+import { FeishuClient } from './feishu/client';
+import { ensureFeishuFields } from './feishu/fields';
+import { getFeishuCredentialStatus, loadFeishuCredentials } from './feishu/credentials';
+import { retryFeishuIssue, wakeFeishuSync } from './feishu/sync';
 import type {
   AndroidCaptureResult,
   AndroidDeviceInfo,
@@ -39,6 +43,7 @@ import type {
   CanvasCaptureBounds,
   CaptureAndroidInput,
   CreateRequirementInput,
+  UpdateRequirementInput,
   DeleteAssetInput,
   ExportPairDebugInput,
   ExportPairDebugResult,
@@ -78,11 +83,13 @@ import { writeThumbnail } from './importer/thumb';
 import { assetUrl } from './protocol';
 import { writeBinaryAtomic, writeJsonAtomic } from './store/atomic';
 import { loadAppNodes, loadDesignNodes } from './store/assets';
-import { appSnapshotDir, designAssetDir, issueImagePath, workspaceRoot } from './store/paths';
+import { appSnapshotDir, designAssetDir, issueDir, issueImagePath, workspaceRoot } from './store/paths';
 import {
   createId,
   createRequirement,
   deleteRequirement,
+  listFeishuDeletions,
+  queueFeishuDeletions,
   getRequirement,
   listRequirements,
   mutateRequirement,
@@ -116,6 +123,7 @@ export async function buildPairViews(requirement: RequirementMeta): Promise<Veri
     ]);
 
     views.push({
+      appIdentity: { appName: app.appName, appCarrier: app.appCarrier, platform: app.platform },
       meta: pair,
       name: pairName(design, app),
       pageNumber: index + 1,
@@ -230,6 +238,7 @@ export function applyAssetDelete(
   requirement: RequirementMeta,
   kind: AssetKind,
   assetId: string,
+  deletionQueue?: import('./store/workspace').FeishuDeletion[],
 ): AssetDeletePlan {
   const exists =
     kind === 'design'
@@ -256,6 +265,7 @@ export function applyAssetDelete(
     const dead = new Set(pairIds);
     requirement.pairs = requirement.pairs.filter((pair) => !dead.has(pair.id));
     const before = requirement.issues.length;
+    if (deletionQueue) queueFeishuDeletions(requirement, requirement.issues.filter(issue => dead.has(issue.pairId)), deletionQueue);
     requirement.issues = requirement.issues.filter((issue) => !dead.has(issue.pairId));
     return { found: true, pairIds, issueCount: before - requirement.issues.length };
   }
@@ -277,10 +287,11 @@ async function removeAsset(
   kind: AssetKind,
   assetId: string,
 ): Promise<void> {
-  const plan = await mutateRequirement(requirementId, (requirement) =>
-    applyAssetDelete(requirement, kind, assetId),
+  const plan = await mutateRequirement(requirementId, (requirement, queue) =>
+    applyAssetDelete(requirement, kind, assetId, queue),
   );
   if (!plan.found) return;
+  wakeFeishuSync();
 
   const dir =
     kind === 'design'
@@ -317,17 +328,124 @@ export function registerVerifyIpc(
     if (reverse) await removeAndroidAcceptanceReverse(reverse.serial, reverse.devicePort);
   };
 
+  const feishuClient = async (): Promise<FeishuClient> => {
+    const credentials = await loadFeishuCredentials();
+    if (!credentials) throw new Error('请在 .env 配置文件中设置 FEISHU_APP_ID 和 FEISHU_APP_SECRET 后重启应用');
+    return new FeishuClient(credentials);
+  };
+  const validateFeishuLink = async (input: NonNullable<CreateRequirementInput['feishu']>): Promise<NonNullable<RequirementMeta['feishu']>> => {
+    const client = await feishuClient();
+    const resolved = await client.resolveLink(input.url);
+    if (resolved.appToken !== input.appToken) throw new Error('表格链接与选择的数据表不匹配，请重新连接');
+    const tables = await client.listTables(resolved.appToken);
+    const table = tables.find(item => item.id === input.tableId);
+    if (!table) throw new Error('找不到所选数据表，请重新连接');
+    const fields = await client.listFields({ appToken: resolved.appToken, tableId: table.id });
+    const checks: Array<[string, string | undefined, number]> = [
+      ['问题 ID', input.fields.issueId, 1], ['问题描述', input.fields.description, 1],
+      ['问题等级', input.fields.severity, 1], ['创建时间', input.fields.createdAt, 5],
+      ['问题图片', input.fields.images, 17],
+      ...(input.fields.status ? [['问题状态', input.fields.status, 1] as [string, string, number]] : []),
+      ...([['应用名称', input.fields.appName], ['系统平台', input.fields.platform], ['应用形态', input.fields.appCarrier]] as Array<[string, string | undefined]>).filter(([, name]) => name).map(([label, name]) => [label, name, 1] as [string, string | undefined, number]),
+    ];
+    const selected = checks.map(([, name]) => name);
+    if (new Set(selected).size !== selected.length) throw new Error('每项同步信息必须选择不同的飞书字段');
+    for (const [label, name, type] of checks) {
+      if (!name || !fields.some(field => field.name === name && field.type === type)) throw new Error(`请选择有效的${label}字段`);
+    }
+    return { id: createId(), url: input.url.trim(), appToken: resolved.appToken, tableId: table.id, tableName: table.name, fields: { ...input.fields } };
+  };
+  ipcMain.handle('verify:feishu-credential-status', () => getFeishuCredentialStatus());
+  ipcMain.handle('verify:feishu-create-table', async (_event, input: { appToken: string; name: string }) => {
+    if (!input || typeof input.appToken !== 'string' || typeof input.name !== 'string') throw new Error('无效的数据表配置');
+    return (await feishuClient()).createTable(input.appToken, input.name);
+  });
+  ipcMain.handle('verify:feishu-resolve-link', async (_event, url: string) => {
+    const client = await feishuClient();
+    const target = await client.resolveLink(url);
+    return { ...target, tables: await client.listTables(target.appToken) };
+  });
+  ipcMain.handle('verify:feishu-fields', async (_event, target: { appToken: string; tableId: string }) =>
+    (await feishuClient()).listFields(target));
+  ipcMain.handle('verify:feishu-ensure-fields', async (_event, target: { appToken: string; tableId: string }) =>
+    ensureFeishuFields(await feishuClient(), target));
+  ipcMain.handle('verify:feishu-check-table', async (_event, requirementId: string) => {
+    const requirement = await getRequirement(requirementId);
+    const link = requirement?.feishu;
+    if (!link) return null;
+    const tables = await (await feishuClient()).listTables(link.appToken);
+    return { linkId: link.id, exists: tables.some(table => table.id === link.tableId) };
+  });
+  ipcMain.handle('verify:feishu-replace-missing-table', async (_event, requirementId: string, expectedLinkId: string, input: NonNullable<CreateRequirementInput['feishu']>) => {
+    const previous = (await getRequirement(requirementId))?.feishu;
+    if (!previous || previous.id !== expectedLinkId || previous.appToken !== input.appToken) throw new Error('飞书关联已更改，请重新打开需求');
+    const validated = await validateFeishuLink(input);
+    const result = await mutateRequirement(requirementId, requirement => {
+      if (requirement.feishu?.id !== expectedLinkId) throw new Error('飞书关联已更改，请重新打开需求');
+      requirement.feishu = validated;
+      for (const issue of requirement.issues) {
+        issue.feishuSync = { linkId: validated.id, status: 'pending', revision: (issue.feishuSync?.revision ?? 0) + 1 };
+      }
+      return requirement;
+    });
+    wakeFeishuSync();
+    return result;
+  });
+  ipcMain.handle('verify:feishu-retry', (_event, requirementId: string, issueId: string) => retryFeishuIssue(requirementId, issueId));
+
   ipcMain.handle('verify:req-list', (): Promise<RequirementMeta[]> => listRequirements());
 
   ipcMain.handle('verify:req-get', (_event, id: string): Promise<RequirementMeta | null> =>
     getRequirement(id),
   );
 
-  ipcMain.handle('verify:req-create', (_event, input: CreateRequirementInput): Promise<RequirementMeta> =>
-    createRequirement(input),
-  );
+  ipcMain.handle('verify:req-create', async (_event, input: CreateRequirementInput): Promise<RequirementMeta> => {
+    const feishu = input.feishu ? await validateFeishuLink(input.feishu) : undefined;
+    return createRequirement({ ...input, feishu });
+  });
+
+  ipcMain.handle('verify:req-update', async (_event, input: UpdateRequirementInput): Promise<RequirementMeta> => {
+    const validated = input.feishu ? await validateFeishuLink(input.feishu) : undefined;
+    const result = await mutateRequirement(input.id, requirement => {
+      const name = input.name.trim();
+      if (!name) throw new Error('请输入需求名称');
+      requirement.name = name;
+      requirement.description = input.description?.trim() || undefined;
+      requirement.frontendPlatform = input.frontendPlatform?.trim() || 'APP';
+      requirement.frontendOwners = input.frontendOwners?.filter(item => item.platform.trim() && item.owner.trim())
+        .map(item => ({ platform: item.platform.trim(), owner: item.owner.trim() }));
+      // Undefined means an older client did not send this field; null explicitly unlinks.
+      if (input.feishu !== undefined) {
+        const previous = requirement.feishu;
+        if (validated && previous && previous.appToken === validated.appToken && previous.tableId === validated.tableId) validated.id = previous.id;
+        const changed = JSON.stringify(previous) !== JSON.stringify(validated);
+        requirement.feishu = validated;
+        if (changed) for (const issue of requirement.issues) {
+          if (!validated) delete issue.feishuSync;
+          else {
+            const sameLink = issue.feishuSync?.linkId === validated.id;
+            issue.feishuSync = { linkId: validated.id, status: 'pending', revision: (issue.feishuSync?.revision ?? 0) + 1,
+              ...(sameLink && issue.feishuSync?.recordId ? { recordId: issue.feishuSync.recordId } : {}),
+              ...(sameLink && issue.feishuSync?.createRequest ? { createRequest: issue.feishuSync.createRequest } : {}) };
+          }
+        }
+      }
+      return requirement;
+    });
+    wakeFeishuSync();
+    return result;
+  });
 
   ipcMain.handle('verify:req-delete', (_event, id: string): Promise<void> => deleteRequirement(id));
+
+  ipcMain.handle('verify:save-figma-plugin', async (): Promise<boolean> => {
+    const source = path.join(app.getAppPath(), process.env.ELECTRON_RENDERER_URL ? 'src/renderer/public' : 'out/renderer', 'figma-plugin.zip');
+    const bytes = await readFile(source);
+    const picked = await dialog.showSaveDialog({ title: '保存 Figma 插件', defaultPath: 'ui-acceptance-figma-plugin.zip', filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }] });
+    if (picked.canceled || !picked.filePath) return false;
+    await writeFile(picked.filePath, bytes);
+    return true;
+  });
 
   ipcMain.handle('verify:pick-import-path', async (): Promise<string | null> => {
     const picked = await dialog.showOpenDialog({
@@ -397,6 +515,8 @@ export function registerVerifyIpc(
       pixelHeight: output.pixelHeight,
       densityDpi: output.densityDpi,
       acceptanceContext: output.acceptanceContext,
+      appName: output.appName,
+      appCarrier: output.appCarrier,
       sdkVersion: output.sdkVersion,
       nodesFile,
       screenshotFile: screenshotName,
@@ -528,6 +648,18 @@ export function registerVerifyIpc(
     }),
   );
 
+  ipcMain.handle('verify:snapshot-identity', (_event, input: { requirementId: string; snapshotId: string; appName: string; appCarrier: string; platform: string }): Promise<void> =>
+    mutateRequirement(input.requirementId, requirement => {
+      const snapshot = requirement.appSnapshots.find(item => item.id === input.snapshotId);
+      if (!snapshot) throw new Error('找不到截图');
+      if (typeof input.appName !== 'string' || !input.appName.trim() || input.appName.trim().length > 100 || !['app', 'miniprogram', 'h5'].includes(input.appCarrier) || !['ios', 'android'].includes(input.platform)) throw new Error('应用信息无效');
+      if ((snapshot.platform === 'android' || snapshot.platform === 'ios') && snapshot.platform !== input.platform) throw new Error('系统平台由采集设备决定，无法修改');
+      snapshot.appName = input.appName.trim();
+      snapshot.appCarrier = input.appCarrier as AppSnapshotMeta['appCarrier'];
+      snapshot.platform = input.platform as AppSnapshotMeta['platform'];
+    }),
+  );
+
   // 删除素材（设计稿 / 截图）。两者语义一致：素材本身 + 引用它的配对 + 那些配对的问题
   ipcMain.handle('verify:design-delete', (_event, input: DeleteAssetInput): Promise<void> =>
     removeAsset(input.requirementId, 'design', input.assetId),
@@ -538,17 +670,21 @@ export function registerVerifyIpc(
   );
 
   ipcMain.handle('verify:pair-save', (_event, input: SavePairInput): Promise<MatchPairMeta> =>
-    mutateRequirement(input.requirementId, (requirement: RequirementMeta): MatchPairMeta =>
-      applyPairSave(requirement, input),
-    ),
-  );
-
-  ipcMain.handle('verify:pair-delete', (_event, id: string): Promise<void> =>
-    mutateOwningRequirement(id, (requirement) => {
-      requirement.pairs = requirement.pairs.filter((pair) => pair.id !== id);
-      requirement.issues = requirement.issues.filter((issue) => issue.pairId !== id);
+    mutateRequirement(input.requirementId, (requirement: RequirementMeta): MatchPairMeta => {
+      const snapshot = requirement.appSnapshots.find(item => item.id === input.appSnapshotId);
+      if (!snapshot?.appName?.trim() || !snapshot.appCarrier || !['android', 'ios'].includes(snapshot.platform)) throw new Error('截图缺少应用信息，请通过 SDK 重新上传');
+      return applyPairSave(requirement, input);
     }),
   );
+
+  ipcMain.handle('verify:pair-delete', async (_event, id: string): Promise<void> => {
+    await mutateOwningRequirement(id, (requirement, queue) => {
+      queueFeishuDeletions(requirement, requirement.issues.filter(issue => issue.pairId === id), queue);
+      requirement.pairs = requirement.pairs.filter((pair) => pair.id !== id);
+      requirement.issues = requirement.issues.filter((issue) => issue.pairId !== id);
+    });
+    wakeFeishuSync();
+  });
 
   ipcMain.handle('verify:canvas-capture', async (event, bounds: CanvasCaptureBounds) => {
     if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) {
@@ -574,71 +710,128 @@ export function registerVerifyIpc(
     };
   });
 
+  ipcMain.handle('verify:issue-images-supported', () => true);
+
   ipcMain.handle('verify:issue-save', async (_event, input: SaveIssueInput): Promise<Issue> => {
     const requirement = await getRequirement(input.requirementId);
     if (!requirement) throw new Error('需求不存在');
     const existing = input.id ? requirement.issues.find((issue) => issue.id === input.id) : undefined;
+    if (!existing) {
+      const pair = requirement.pairs.find(item => item.id === input.pairId);
+      const snapshot = requirement.appSnapshots.find(item => item.id === pair?.appSnapshotId);
+      if (!snapshot?.appName?.trim() || !snapshot.appCarrier || !['android', 'ios'].includes(snapshot.platform)) throw new Error('当前截图缺少应用信息，请通过 SDK 重新上传');
+    }
     const issueId = existing?.id ?? createId();
-    let image: Issue['image'] | undefined;
-    if (input.image) {
-      const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(input.image.dataUrl);
+    const oldFiles = existing ? [...(existing.images ?? []), ...(existing.image ? [existing.image] : [])] : [];
+    const hadLegacyImage = Boolean(existing?.image);
+    if (input.images !== undefined && input.image !== undefined) throw new Error('不能同时设置单张和多张问题图片');
+    const decodeImage = (dataUrl: string) => {
+      const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
       if (!match) throw new Error('问题图片格式无效');
       const bytes = Buffer.from(match[1], 'base64');
-      if (bytes.length === 0 || bytes.length > 12 * 1024 * 1024) {
-        throw new Error('问题图片大小无效');
-      }
-      const decoded = nativeImage.createFromBuffer(bytes);
-      const size = decoded.getSize();
+      if (bytes.length === 0 || bytes.length > 12 * 1024 * 1024) throw new Error('问题图片大小无效');
+      const size = nativeImage.createFromBuffer(bytes).getSize();
       if (size.width <= 0 || size.height <= 0) throw new Error('问题图片尺寸无效');
-      await writeBinaryAtomic(issueImagePath(input.requirementId, issueId), bytes);
-      image = { fileName: 'capture.png', width: size.width, height: size.height };
-    } else if (input.image === null && existing?.image) {
-      await rm(issueImagePath(input.requirementId, issueId), { force: true });
-    }
-    return mutateRequirement(input.requirementId, (nextRequirement: RequirementMeta): Issue => {
-      if (input.id) {
-        const saved = nextRequirement.issues.find((issue) => issue.id === input.id);
-        if (saved) {
-          saved.severity = input.severity;
-          saved.description = input.description;
-          if (input.acceptanceEvidence !== undefined) saved.acceptanceEvidence = input.acceptanceEvidence;
-          if (input.image !== undefined) saved.image = image;
-          saved.position = input.position;
-          saved.nodeId = input.nodeId;
-          if (input.designNodeId !== undefined) saved.designNodeId = input.designNodeId;
-          if (input.appNodeId !== undefined) saved.appNodeId = input.appNodeId;
-          saved.source = input.source;
-          return saved;
+      return { bytes, size };
+    };
+    const decodedImages = input.images?.map(item => decodeImage(item.dataUrl));
+    const decodedImage = input.image ? decodeImage(input.image.dataUrl) : undefined;
+    const writtenPaths: string[] = [];
+    let image: Issue['image'] | undefined;
+    let images: Issue['images'] | undefined;
+    try {
+      if (decodedImages) {
+        images = [];
+        for (const decoded of decodedImages) {
+          const fileName = `capture-${createId()}.png`;
+          const filePath = issueImagePath(input.requirementId, issueId, fileName);
+          await writeBinaryAtomic(filePath, decoded.bytes);
+          writtenPaths.push(filePath);
+          images.push({ fileName, width: decoded.size.width, height: decoded.size.height });
         }
+      } else if (decodedImage) {
+        await writeBinaryAtomic(issueImagePath(input.requirementId, issueId), decodedImage.bytes);
+        image = { fileName: 'capture.png', width: decodedImage.size.width, height: decodedImage.size.height };
       }
-      const issue: Issue = {
-        id: issueId,
-        requirementId: input.requirementId,
-        pairId: input.pairId,
-        source: input.source,
-        position: input.position,
-        nodeId: input.nodeId,
-        designNodeId: input.designNodeId ?? null,
-        appNodeId: input.appNodeId ?? null,
-        severity: input.severity,
-        description: input.description,
-        acceptanceEvidence: input.acceptanceEvidence,
-        ...(image ? { image } : {}),
-        status: 'open',
-        createdAt: timestamp(),
-      };
-      requirement.issues.push(issue);
+      const issue = await mutateRequirement(input.requirementId, (nextRequirement: RequirementMeta): Issue => {
+        if (input.id) {
+          const saved = nextRequirement.issues.find((item) => item.id === input.id);
+          if (saved) {
+            saved.severity = input.severity;
+            saved.description = input.description;
+            if (input.acceptanceEvidence !== undefined) saved.acceptanceEvidence = input.acceptanceEvidence;
+            if (images !== undefined) { saved.images = images; delete saved.image; }
+            else if (input.image !== undefined) saved.image = image;
+            saved.position = input.position;
+            saved.nodeId = input.nodeId;
+            if (input.designNodeId !== undefined) saved.designNodeId = input.designNodeId;
+            if (input.appNodeId !== undefined) saved.appNodeId = input.appNodeId;
+            saved.source = input.source;
+            if (nextRequirement.feishu) {
+              const previous = saved.feishuSync;
+              saved.feishuSync = { linkId: nextRequirement.feishu.id, status: 'pending', revision: (previous?.revision ?? 0) + 1,
+                ...(previous?.linkId === nextRequirement.feishu.id && previous.recordId ? { recordId: previous.recordId } : {}),
+                ...(previous?.linkId === nextRequirement.feishu.id && previous.createRequest ? { createRequest: previous.createRequest } : {}) };
+            }
+            return saved;
+          }
+        }
+        const pair = nextRequirement.pairs.find(item => item.id === input.pairId);
+        const snapshot = nextRequirement.appSnapshots.find(item => item.id === pair?.appSnapshotId);
+        if (!snapshot?.appName?.trim() || !snapshot.appCarrier || !['android', 'ios'].includes(snapshot.platform)) throw new Error('当前截图缺少应用信息，请通过 SDK 重新上传');
+        const created: Issue = {
+          appIdentityCaptured: true,
+          appName: snapshot?.appName,
+          platform: snapshot?.platform,
+          appCarrier: snapshot?.appCarrier,
+          id: issueId,
+          requirementId: input.requirementId,
+          pairId: input.pairId,
+          source: input.source,
+          position: input.position,
+          nodeId: input.nodeId,
+          designNodeId: input.designNodeId ?? null,
+          appNodeId: input.appNodeId ?? null,
+          severity: input.severity,
+          description: input.description,
+          ...(input.acceptanceEvidence !== undefined ? { acceptanceEvidence: input.acceptanceEvidence } : {}),
+          ...(images?.length ? { images } : {}),
+          ...(image ? { image } : {}),
+          status: 'open',
+          createdAt: timestamp(),
+        };
+        if (nextRequirement.feishu) created.feishuSync = { linkId: nextRequirement.feishu.id, status: 'pending', revision: 1 };
+        nextRequirement.issues.push(created);
+        return created;
+      });
+      if (images !== undefined && existing) {
+        await Promise.all(oldFiles.filter(item => /^capture(?:-[a-zA-Z0-9_-]+)?\.png$/.test(item.fileName))
+          .map(item => rm(issueImagePath(input.requirementId, issueId, item.fileName), { force: true }).catch(() => {})));
+      } else if (input.image === null && hadLegacyImage) {
+        await rm(issueImagePath(input.requirementId, issueId), { force: true }).catch(() => {});
+      }
+      wakeFeishuSync();
       return issue;
-    });
+    } catch (error) {
+      await Promise.all(writtenPaths.map(filePath => rm(filePath, { force: true }).catch(() => {})));
+      throw error;
+    }
   });
 
   ipcMain.handle('verify:issue-delete', async (_event, id: string): Promise<void> => {
     const requirements = await listRequirements();
     const owner = requirements.find((requirement) => requirement.issues.some((issue) => issue.id === id));
-    await mutateOwningRequirement(id, (requirement) => {
+    await mutateOwningRequirement(id, (requirement, queue) => {
+      queueFeishuDeletions(requirement, requirement.issues.filter(issue => issue.id === id), queue);
       requirement.issues = requirement.issues.filter((issue) => issue.id !== id);
     });
-    if (owner) await rm(issueImagePath(owner.id, id), { force: true });
+    wakeFeishuSync();
+    if (owner) await rm(issueDir(owner.id, id), { recursive: true, force: true });
+  });
+
+  ipcMain.handle('verify:feishu-deletion-status', async (_event, requirementId: string) => {
+    const items = (await listFeishuDeletions()).filter(item => item.requirementId === requirementId);
+    return { pending: items.length, error: items.find(item => item.error)?.error };
   });
 
   ipcMain.handle('verify:pairs', async (_event, requirementId: string): Promise<VerifyPairView[]> => {
@@ -735,7 +928,7 @@ export function registerVerifyIpc(
  */
 async function mutateOwningRequirement(
   entityId: string,
-  mutator: (requirement: RequirementMeta) => void,
+  mutator: (requirement: RequirementMeta, queue: import('./store/workspace').FeishuDeletion[]) => void,
 ): Promise<void> {
   const all = await listRequirements();
   for (const requirement of all) {

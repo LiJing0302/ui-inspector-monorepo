@@ -56,6 +56,8 @@ interface AdbModules {
  * 由 `evaluateAcceptance` 降级为待复核 —— 这里只负责如实采到，不替验收下结论。
  */
 export interface SdkCaptureOutput {
+  appName?: string;
+  appCarrier?: 'app' | 'miniprogram' | 'h5';
   sdkVersion?: string;
   acceptanceContext?: AcceptanceContext;
   screenshot: Uint8Array;
@@ -542,6 +544,8 @@ export function receiveSdkSnapshot(upload: AcceptanceUpload): SdkCaptureOutput {
       : undefined,
     deviceModel: snapshot.deviceModel,
     packageName: snapshot.packageName,
+    appName: snapshot.appName?.trim(),
+    appCarrier: snapshot.appCarrier,
     warning: warnings.length > 0 ? warnings.join(' ') : undefined,
   };
 }

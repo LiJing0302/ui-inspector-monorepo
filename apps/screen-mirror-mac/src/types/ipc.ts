@@ -13,6 +13,8 @@ import type {
   IssueSeverity,
   MatchPairMeta,
   RequirementMeta,
+  RequirementFrontendOwner,
+  FeishuRequirementLink,
   SideData,
 } from './verify';
 import type { BridgeEvent, BridgeStatus } from './bridge';
@@ -280,9 +282,21 @@ export interface CaptureAndroidInput {
   androidSerial?: string;
 }
 
+export interface FeishuCredentialStatus { configured: boolean }
+export interface FeishuTableInfo { id: string; name: string }
+export interface FeishuFieldInfo { id: string; name: string; type: number; isPrimary: boolean }
+export interface FeishuLinkInfo { appToken: string; tableId?: string; tables: FeishuTableInfo[] }
+
 export interface CreateRequirementInput {
   name: string;
   description?: string;
+  frontendOwners?: RequirementFrontendOwner[];
+  frontendPlatform?: string;
+  feishu?: Omit<FeishuRequirementLink, 'id'> | null;
+}
+
+export interface UpdateRequirementInput extends CreateRequirementInput {
+  id: string;
 }
 
 export interface ImportFigmaInput {
@@ -331,7 +345,7 @@ export interface SaveIssueInput {
   id?: string;
   requirementId: string;
   pairId: string;
-  source: 'design' | 'app' | 'both';
+  source: 'design' | 'app' | 'both' | 'general';
   position: { x: number; y: number } | null;
   nodeId: string | null;
   designNodeId?: string | null;
@@ -339,6 +353,8 @@ export interface SaveIssueInput {
   severity: IssueSeverity;
   description: string;
   image?: IssueImageInput | null;
+  /** Replaces the issue image collection when supplied. */
+  images?: IssueImageInput[];
 }
 
 export interface IssueImageInput {
@@ -362,6 +378,7 @@ export interface CanvasCapture {
 
 /** 画布要的一组配对视图（含两侧截图 URL 与节点表） */
 export interface VerifyPairView {
+  appIdentity?: { appName?: string; appCarrier?: 'app' | 'miniprogram' | 'h5'; platform?: 'ios' | 'android' };
   meta: MatchPairMeta;
   name: string;
   pageNumber: number;
@@ -394,12 +411,24 @@ export interface ExportPairDebugResult {
  * 通过 preload 暴露为 `window.api.verify`。
  */
 export interface VerifyApi {
+  getFeishuCredentialStatus(): Promise<FeishuCredentialStatus>;
+  createFeishuTable(input: { appToken: string; name: string }): Promise<FeishuTableInfo>;
+  resolveFeishuLink(url: string): Promise<FeishuLinkInfo>;
+  listFeishuFields(input: { appToken: string; tableId: string }): Promise<FeishuFieldInfo[]>;
+  ensureFeishuFields(input: { appToken: string; tableId: string }): Promise<FeishuFieldInfo[]>;
+  checkFeishuTable(requirementId: string): Promise<{ linkId: string; exists: boolean } | null>;
+  replaceMissingFeishuTable(requirementId: string, expectedLinkId: string, link: Omit<FeishuRequirementLink, 'id'>): Promise<RequirementMeta>;
+  retryFeishuIssue(requirementId: string, issueId: string): Promise<void>;
+  getFeishuDeletionStatus(requirementId: string): Promise<{ pending: number; error?: string }>;
+  onFeishuSyncChanged(listener: (requirementId: string) => void): () => void;
   listRequirements(): Promise<RequirementMeta[]>;
   createRequirement(input: CreateRequirementInput): Promise<RequirementMeta>;
+  updateRequirement(input: UpdateRequirementInput): Promise<RequirementMeta>;
   deleteRequirement(id: string): Promise<void>;
   getRequirement(id: string): Promise<RequirementMeta | null>;
 
   /** 打开系统选择框挑 zip / 文件夹；取消返回 null */
+  saveFigmaPlugin(): Promise<boolean>;
   pickImportPath(): Promise<string | null>;
   importFigmaPackage(input: ImportFigmaInput): Promise<ImportResult>;
 
@@ -468,6 +497,7 @@ export interface VerifyApi {
 
   /** 改 App 快照的可读名称（页面匹配的名称相似度依赖它） */
   renameSnapshot(input: RenameSnapshotInput): Promise<void>;
+  updateSnapshotIdentity(input: { requirementId: string; snapshotId: string; appName: string; appCarrier: 'app' | 'miniprogram' | 'h5'; platform: 'ios' | 'android' }): Promise<void>;
 
   /** 删除一份设计稿；引用它的配对及其下问题一并删除 */
   deleteDesignAsset(input: DeleteAssetInput): Promise<void>;
@@ -477,6 +507,7 @@ export interface VerifyApi {
   savePair(input: SavePairInput): Promise<MatchPairMeta>;
   deletePair(id: string): Promise<void>;
 
+  issueImagesSupported(): Promise<boolean>;
   saveIssue(input: SaveIssueInput): Promise<Issue>;
   deleteIssue(id: string): Promise<void>;
   captureCanvas(bounds: CanvasCaptureBounds): Promise<CanvasCapture>;

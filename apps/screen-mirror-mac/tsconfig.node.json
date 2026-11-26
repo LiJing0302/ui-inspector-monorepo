@@ -26,6 +26,8 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
+  // The SDK/receiver integration bundles React Native separately; its globals conflict with Electron Node timers.
+  "exclude": ["scripts/sdk-receiver-integration.ts"],
   "include": [
     "src/main/**/*.ts",
     "src/preload/**/*.ts",

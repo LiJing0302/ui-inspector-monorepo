@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { DEFAULT_OVERLAY_OFFSET, overlayOffsetFromDrag, type OverlayOffset } from '../lib/compare';
-import { DEFAULT_NODE_OVERLAY_CAMERA, nodeOverlayLayout, nodeOverlayView, zoomNodeOverlay,
+import OpacitySlider from './OpacitySlider';
+import CollapseChevron from './CollapseChevron';
+import { DEFAULT_OVERLAY_OFFSET, DEFAULT_OVERLAY_OPACITY, DEFAULT_WIPE_RATIO, MIN_OVERLAY_OPACITY, OVERLAY_COMPARE_LABEL, clampOverlayOpacity, clampWipeRatio, overlayOffsetFromDrag, wipeRatioFromX, type OverlayCompare, type OverlayOffset } from '../lib/compare';
+import { DEFAULT_NODE_OVERLAY_CAMERA, nodeOverlayLayout, nodeOverlayView, pointInNodeOverlayScreenshot, zoomNodeOverlay,
   type NodeOverlayCamera, type NodeOverlaySource } from '../lib/nodeOverlay';
 
 type Layout = NonNullable<ReturnType<typeof nodeOverlayLayout>>;
@@ -11,7 +13,24 @@ const PreviewSizeIcon: React.FC<{ expanded?: boolean }> = ({ expanded = false })
     <path d={expanded ? 'M21 10h-7V3M3 14h7v7M14 10l7-7M10 14l-7 7' : 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7'} />
   </svg>
 );
+const ToolIcon: React.FC<{ name: 'minus' | 'plus' | 'fit' | 'align' }> = ({ name }) => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    {name === 'minus' && <path d="M3.5 8h9" />}
+    {name === 'plus' && <path d="M3.5 8h9M8 3.5v9" />}
+    {name === 'fit' && <><path d="M2.5 5V2.5H5M11 2.5h2.5V5M13.5 11v2.5H11M5 13.5H2.5V11" /><rect x="5.5" y="5.5" width="5" height="5" rx=".75" /></>}
+    {name === 'align' && <><path d="M3 5V2.75h2.25M3 2.75l2.1 2.1" /><path d="M3.3 8a4.7 4.7 0 1 0 1.35-3.3" /></>}
+  </svg>
+);
+const PreviewLegend: React.FC = () => (
+  <div className="node-preview-legend" aria-label="设计稿：蓝色实线；截图：橙色虚线">
+    <span>设计稿<i className="node-preview-legend-line design" aria-hidden="true" /></span>
+    <span>截图<i className="node-preview-legend-line app" aria-hidden="true" /></span>
+  </div>
+);
+
 interface CanvasProps {
+  detailed: boolean;
   design: NodeOverlaySource;
   app: NodeOverlaySource;
   layout: Layout;
@@ -19,14 +38,19 @@ interface CanvasProps {
   setCamera: React.Dispatch<React.SetStateAction<NodeOverlayCamera>>;
   offset: OverlayOffset;
   setOffset: React.Dispatch<React.SetStateAction<OverlayOffset>>;
+  compare: OverlayCompare;
+  setCompare: (value: OverlayCompare) => void;
+  wipeRatio: number;
+  setWipeRatio: (value: number) => void;
   opacity: number;
   setOpacity: (value: number) => void;
   onError: () => void;
 }
 
-const OverlayCanvas: React.FC<CanvasProps> = ({ design, app, layout, camera, setCamera, offset, setOffset, opacity, setOpacity, onError }) => {
+const OverlayCanvas: React.FC<CanvasProps> = ({ detailed, design, app, layout, camera, setCamera, offset, setOffset, compare, setCompare, wipeRatio, setWipeRatio, opacity, setOpacity, onError }) => {
   const svgRef = useRef<SVGSVGElement>(null);
-  const appBoundsRef = useRef<SVGRectElement>(null);
+  const clipId = `node-wipe-${useId().replace(/:/g, '')}`;
+  const wipeDrag = useRef<number | null>(null);
   const [size, setSize] = useState({ width: 320, height: 180 });
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<{ id: number; x: number; y: number; camera: NodeOverlayCamera; offset: OverlayOffset;
@@ -66,16 +90,53 @@ const OverlayCanvas: React.FC<CanvasProps> = ({ design, app, layout, camera, set
   }, [zoomAt, size.height]);
 
   const endDrag = () => { dragRef.current = null; setDragging(false); };
+  const wipeX = layout.view.x + layout.view.width * wipeRatio;
+  const moveWipe = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    const matrix = svg?.getScreenCTM();
+    if (!svg || !matrix) return;
+    const point = svg.createSVGPoint();
+    point.x = clientX;
+    point.y = clientY;
+    const local = point.matrixTransform(matrix.inverse());
+    const ratio = wipeRatioFromX({ localX: local.x, frameWorldX: layout.view.x, frameWorldWidth: layout.view.width, zoom: 1 });
+    if (ratio !== null) setWipeRatio(ratio);
+  };
   return <>
-    <div className="node-preview-tools" role="group" aria-label="节点叠图缩放">
-      <button type="button" aria-label="缩小节点叠图" disabled={camera.zoom <= 0.25} onClick={() => zoomAt(1 / 1.25)}>−</button>
-      <output title="相对适应视图的缩放比例">{Math.round(camera.zoom * 100)}%</output>
-      <button type="button" aria-label="放大节点叠图" disabled={camera.zoom >= 16} onClick={() => zoomAt(1.25)}>＋</button>
-      <button type="button" onClick={() => setCamera(DEFAULT_NODE_OVERLAY_CAMERA)}>适应</button>
-      <button type="button" onClick={() => setOffset(DEFAULT_OVERLAY_OFFSET)}>恢复对齐</button>
-    </div>
+    {detailed && <div className="node-preview-tools" role="group" aria-label="节点叠图工具">
+      <div className="node-preview-zoom" role="group" aria-label="缩放">
+        <button type="button" className="node-preview-zoom-button" aria-label="缩小节点叠图" title="缩小" disabled={camera.zoom <= 0.25} onClick={() => zoomAt(1 / 1.25)}><ToolIcon name="minus" /></button>
+        <output aria-label="缩放比例" title="相对适应视图的缩放比例">{Math.round(camera.zoom * 100)}%</output>
+        <button type="button" className="node-preview-zoom-button" aria-label="放大节点叠图" title="放大" disabled={camera.zoom >= 16} onClick={() => zoomAt(1.25)}><ToolIcon name="plus" /></button>
+      </div>
+      <div className="node-preview-actions">
+        <button type="button" className="node-preview-action" title="适应视图" onClick={() => setCamera(DEFAULT_NODE_OVERLAY_CAMERA)}><ToolIcon name="fit" /><span>适应</span></button>
+        <button type="button" className="node-preview-action" title="恢复左上角对齐" onClick={() => setOffset(DEFAULT_OVERLAY_OFFSET)}><ToolIcon name="align" /><span>恢复对齐</span></button>
+      </div>
+      <div className="node-preview-compare" role="group" aria-label="比对方式">
+        <span className="subrow-title">比对方式</span>
+        <div className="cmp-seg">
+          {(['opacity', 'difference', 'wipe'] as const).map(mode => <button key={mode} type="button"
+            className={`cmp-btn${compare === mode ? ' active' : ''}`} aria-pressed={compare === mode}
+            onClick={() => setCompare(mode)}>{OVERLAY_COMPARE_LABEL[mode]}</button>)}
+        </div>
+      </div>
+      {compare === 'opacity' && <label className="cmp-slider node-preview-compare-slider">
+        <span className="subrow-title">截图透明度</span>
+        <OpacitySlider label="节点叠图截图透明度" min={Math.round(MIN_OVERLAY_OPACITY * 100)} value={Math.round(opacity * 100)}
+          onChange={value => setOpacity(clampOverlayOpacity(value / 100))} />
+        <span className="cmp-value">{Math.round(opacity * 100)}%</span>
+      </label>}
+      {compare === 'wipe' && <label className="cmp-slider node-preview-compare-slider">
+        <span className="subrow-title">分割位置</span>
+        <input type="range" aria-label="节点叠图分割位置" min={2} max={98} step={1} value={Math.round(wipeRatio * 100)}
+          onChange={event => setWipeRatio(clampWipeRatio(Number(event.target.value) / 100))} />
+        <span className="cmp-value">{Math.round(wipeRatio * 100)}%</span>
+      </label>}
+      <span className="node-preview-offset" aria-label={`截图偏移 X ${offset.x}，Y ${offset.y} 像素`}>偏移 X {offset.x} · Y {offset.y} px</span>
+    </div>}
     <svg ref={svgRef} className={`node-preview-canvas${dragging ? ' dragging' : ''}`} role="img" tabIndex={0}
-      aria-label="设计稿与 App 选中节点叠图，滚轮缩放，截图节点内拖动截图，节点外平移画布"
+      aria-label="设计稿与 App 选中节点叠图，滚轮缩放，截图内拖动截图，截图外平移画布"
       viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`}
       onDoubleClick={() => setCamera(DEFAULT_NODE_OVERLAY_CAMERA)}
       onKeyDown={event => {
@@ -96,11 +157,13 @@ const OverlayCanvas: React.FC<CanvasProps> = ({ design, app, layout, camera, set
         event.preventDefault();
         event.currentTarget.focus({ preventScroll: true });
         event.currentTarget.setPointerCapture(event.pointerId);
-        // The orange node bounds define the screenshot region in this local preview.
-        // Decide once so crossing that boundary during a drag never switches gestures.
-        const rect = appBoundsRef.current?.getBoundingClientRect();
-        const overApp = rect && event.clientX >= rect.left && event.clientX <= rect.right &&
-          event.clientY >= rect.top && event.clientY <= rect.bottom;
+        // Use the full shifted screenshot, matching the main overlay's hit area.
+        const matrix = event.currentTarget.getScreenCTM();
+        const point = event.currentTarget.createSVGPoint();
+        point.x = event.clientX;
+        point.y = event.clientY;
+        const local = matrix ? point.matrixTransform(matrix.inverse()) : null;
+        const overApp = local && pointInNodeOverlayScreenshot(local, layout.appImage, offset);
         dragRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, camera, offset,
           target: overApp ? 'app' : 'canvas', scale: view.scale, moved: false };
         setDragging(true);
@@ -124,28 +187,44 @@ const OverlayCanvas: React.FC<CanvasProps> = ({ design, app, layout, camera, set
         endDrag();
       }}
       onPointerCancel={endDrag} onLostPointerCapture={endDrag}>
+      {compare === 'wipe' && <defs><clipPath id={clipId} clipPathUnits="userSpaceOnUse">
+        <rect x={wipeX} y={view.y} width={Math.max(0, view.x + view.width - wipeX)} height={view.height} />
+      </clipPath></defs>}
       <image data-preview-source="design" href={design.imageUrl} {...layout.designImage}
         preserveAspectRatio="none" onError={onError} />
-      <image data-preview-source="app" href={app.imageUrl} {...layout.appImage} opacity={opacity}
+      <image data-preview-source="app" href={app.imageUrl} {...layout.appImage}
+        opacity={compare === 'opacity' ? opacity : 1}
+        style={compare === 'difference' ? { mixBlendMode: 'difference' } : undefined}
+        clipPath={compare === 'wipe' ? `url(#${clipId})` : undefined}
         x={layout.appImage.x + offset.x} y={layout.appImage.y + offset.y}
         preserveAspectRatio="none" onError={onError} />
       <rect {...layout.designBounds} className="node-preview-bounds design" vectorEffect="non-scaling-stroke" />
-      <rect ref={appBoundsRef} {...layout.appBounds} x={offset.x} y={offset.y}
+      <rect {...layout.appBounds} x={offset.x} y={offset.y}
         className="node-preview-bounds app" vectorEffect="non-scaling-stroke" />
+      {compare === 'wipe' && <g className="node-preview-wipe" onPointerDown={event => {
+        if (event.button !== 0) return;
+        event.preventDefault(); event.stopPropagation();
+        wipeDrag.current = event.pointerId;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        moveWipe(event.clientX, event.clientY);
+      }} onPointerMove={event => {
+        if (wipeDrag.current !== event.pointerId) return;
+        event.stopPropagation(); moveWipe(event.clientX, event.clientY);
+      }} onPointerUp={event => {
+        if (wipeDrag.current !== event.pointerId) return;
+        event.stopPropagation(); wipeDrag.current = null;
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }} onPointerCancel={() => { wipeDrag.current = null; }} onLostPointerCapture={() => { wipeDrag.current = null; }}>
+        <line x1={wipeX} x2={wipeX} y1={view.y} y2={view.y + view.height} className="node-preview-wipe-hit" vectorEffect="non-scaling-stroke" />
+        <line x1={wipeX} x2={wipeX} y1={view.y} y2={view.y + view.height} className="node-preview-wipe-line" vectorEffect="non-scaling-stroke" />
+        <circle cx={wipeX} cy={view.y + view.height / 2} r={9 / view.scale} className="node-preview-wipe-grip" vectorEffect="non-scaling-stroke" />
+      </g>}
     </svg>
-    <label className="node-preview-opacity"><span>截图透明度</span>
-      <input type="range" aria-label="节点叠图截图透明度" min="0" max="100" value={Math.round(opacity * 100)}
-        onChange={event => setOpacity(Number(event.target.value) / 100)} />
-      <output>{Math.round(opacity * 100)}%</output>
-    </label>
-    <div className="node-preview-note"><span className="design">设计稿</span><span className="app">App</span>
-      <span>按页面宽度比例叠放，保留节点尺寸差异</span>
-      <span className="node-preview-gesture">滚轮缩放 · 截图节点内拖动截图，节点外平移画布</span>
-    </div>
+
   </>;
 };
 
-const OverlayDialog: React.FC<{ children: React.ReactNode; onClose: () => void; opener: React.RefObject<HTMLButtonElement>; manuallyAligned: boolean }> = ({ children, onClose, opener, manuallyAligned }) => {
+const OverlayDialog: React.FC<{ children: React.ReactNode; onClose: () => void; opener: React.RefObject<HTMLButtonElement> }> = ({ children, onClose, opener }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = dialogRef.current!;
@@ -178,7 +257,7 @@ const OverlayDialog: React.FC<{ children: React.ReactNode; onClose: () => void; 
       const rect = event.currentTarget.getBoundingClientRect();
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) onClose();
     }}>
-    <div className="node-preview-dialog-head"><div><strong>节点叠图</strong><span>{manuallyAligned ? '手动偏移' : '左上角自动对齐'}</span></div>
+    <div className="node-preview-dialog-head"><div><strong>节点叠图</strong><PreviewLegend /></div>
       <button type="button" className="node-preview-size-toggle" autoFocus aria-label="缩小节点叠图预览" title="缩小" onClick={onClose}>
         <PreviewSizeIcon expanded />
       </button>
@@ -187,27 +266,39 @@ const OverlayDialog: React.FC<{ children: React.ReactNode; onClose: () => void; 
   </dialog>, document.body);
 };
 
-export const NodeOverlayPreview: React.FC<{ design: NodeOverlaySource; app: NodeOverlaySource }> = ({ design, app }) => {
-  const [opacity, setOpacity] = useState(0.5);
+export const NodeOverlayPreview: React.FC<{
+  design: NodeOverlaySource;
+  app: NodeOverlaySource;
+  collapsed: boolean;
+  onCollapsedChange: (collapsed: boolean) => void;
+}> = ({ design, app, collapsed, onCollapsedChange }) => {
+  const [opacity, setOpacity] = useState(DEFAULT_OVERLAY_OPACITY);
+  const [compare, setCompare] = useState<OverlayCompare>('opacity');
+  const [wipeRatio, setWipeRatio] = useState(DEFAULT_WIPE_RATIO);
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [camera, setCamera] = useState(DEFAULT_NODE_OVERLAY_CAMERA);
   const [offset, setOffset] = useState(DEFAULT_OVERLAY_OFFSET);
-  const manuallyAligned = offset.x !== 0 || offset.y !== 0;
   const expandRef = useRef<HTMLButtonElement>(null);
   const layout = nodeOverlayLayout(design, app);
   const error = !design.imageUrl || !app.imageUrl ? '缺少两侧图片，无法预览'
     : !layout ? '节点没有有效尺寸，无法预览' : failed ? '图片加载失败，无法预览' : null;
-  const canvas = () => error || !layout ? <div className="node-preview-empty">{error}</div>
-    : <OverlayCanvas design={design} app={app} layout={layout} camera={camera} setCamera={setCamera}
-        offset={offset} setOffset={setOffset}
+  const canvas = (detailed: boolean) => error || !layout ? <div className="node-preview-empty">{error}</div>
+    : <OverlayCanvas detailed={detailed} design={design} app={app} layout={layout} camera={camera} setCamera={setCamera}
+        offset={offset} setOffset={setOffset} compare={compare} setCompare={setCompare} wipeRatio={wipeRatio} setWipeRatio={setWipeRatio}
         opacity={opacity} setOpacity={setOpacity} onError={() => setFailed(true)} />;
-  return <section className="node-overlay-preview" aria-label="选中节点叠图预览">
-    <div className="node-preview-head"><strong>节点叠图</strong><span>{manuallyAligned ? '手动偏移' : '左上角自动对齐'}</span>
-      <button ref={expandRef} type="button" className="node-preview-size-toggle" aria-label="放大节点叠图预览" title="放大"
-        disabled={Boolean(error)} onClick={() => setExpanded(true)}><PreviewSizeIcon /></button>
+  return <section className={`node-overlay-preview${collapsed ? ' collapsed' : ''}`} aria-label="选中节点叠图预览">
+    <div className="node-preview-head">
+      <button type="button" className="panel-collapse-control" aria-expanded={!collapsed}
+        aria-controls="node-overlay-preview-content" onClick={() => onCollapsedChange(!collapsed)}>
+        <CollapseChevron collapsed={collapsed} />
+        <strong>节点叠图</strong>
+      </button>
+      <PreviewLegend />
+      {!collapsed && <button ref={expandRef} type="button" className="node-preview-size-toggle" aria-label="放大节点叠图预览" title="放大"
+          disabled={Boolean(error)} onClick={() => setExpanded(true)}><PreviewSizeIcon /></button>}
     </div>
-    {canvas()}
-    {expanded && <OverlayDialog opener={expandRef} manuallyAligned={manuallyAligned} onClose={() => setExpanded(false)}>{canvas()}</OverlayDialog>}
+    <div id="node-overlay-preview-content" hidden={collapsed}>{!collapsed && canvas(false)}</div>
+    {expanded && <OverlayDialog opener={expandRef} onClose={() => setExpanded(false)}>{canvas(true)}</OverlayDialog>}
   </section>;
 };

@@ -1,3 +1,4 @@
+import Select from './Select';
 import React from 'react';
 
 import {
@@ -1129,21 +1130,9 @@ const AcceptancePanel: React.FC<AcceptancePanelProps> = ({
                             </div>
                             <div className="acceptance-region-actions">
                               <button type="button" className="btn" onClick={() => onConfirmRegion(regionMatch)}>确认区域</button>
-                              <select
-                                aria-label="改配 App 区域"
-                                defaultValue=""
-                                onChange={(event) => {
-                                  if (event.target.value) onCorrectRegion(regionMatch, event.target.value);
-                                  event.target.value = '';
-                                }}
-                              >
-                                <option value="" disabled>改配到…</option>
-                                {appRegions.map((appRegion) => (
-                                  <option value={appRegion.id} key={appRegion.id}>
-                                    {REGION_ROLE_LABEL[appRegion.role] ?? appRegion.role} · {appRegion.id}
-                                  </option>
-                                ))}
-                              </select>
+                              <Select label="改配 App 区域" value="" placeholder="改配到…"
+                                options={appRegions.map(appRegion => ({ value: appRegion.id, label: `${REGION_ROLE_LABEL[appRegion.role] ?? appRegion.role} · ${appRegion.id}` }))}
+                                onChange={value => onCorrectRegion(regionMatch, value)} />
                               <button type="button" className="btn" onClick={() => onIgnoreRegion(regionMatch)}>忽略区域</button>
                               <button type="button" className="btn" disabled={busy} onClick={onRun}>重新分析</button>
                             </div>

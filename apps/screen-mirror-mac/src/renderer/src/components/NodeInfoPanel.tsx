@@ -1,13 +1,18 @@
-import React, { useState } from 'react';
+import Select from './Select';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
-import type { AppNode, DesignNode, IssueSeverity, VerifySource } from '@shared/verify';
-import type { CanvasCapture, SaveIssueInput } from '@shared/ipc';
+import type { AppNode, DesignNode, Issue, IssueSeverity, VerifySource } from '@shared/verify';
+import type { CanvasCapture } from '@shared/ipc';
 import type { AppAlignContext } from '../lib/comparison';
-import { designAlignedScale, isManualLength, hasPropertyValue, manualEvidence, type ManualField, type SpacingSample } from '../lib/manualAcceptance';
+import { designAlignedScale, isManualLength, hasPropertyValue, type ManualField } from '../lib/manualAcceptance';
 import { ManualAcceptanceTable, PropertyValue } from './ManualAcceptanceTable';
-import { buildInspectionFields, inspectionEvidence, inspectionKey, resolveProperties, type InspectionGroups, type InspectionScope } from '../lib/elementInspection';
+import { buildInspectionFields, inspectionKey, resolveProperties, type InspectionGroups, type InspectionScope } from '../lib/elementInspection';
 import { appLayerHint, designLayerHint } from '../lib/stack';
 import { NodeOverlayPreview } from './NodeOverlayPreview';
+import IssueList from './IssueList';
+import IssueImageEditor from './IssueImageEditor';
+import { identityText } from './SnapshotFilters';
 import type { OverlayImage } from '../lib/nodeOverlay';
 
 export type SelectedNode =
@@ -34,11 +39,10 @@ interface NodeInfoPanelProps {
   comparison?: { design: DesignNode; app: AppNode } | null;
   spacingActive: boolean;
   spacingFields?: ManualField[];
-  spacingSamples?: { design?: SpacingSample; app?: SpacingSample };
   requirementId: string;
   pairId: string;
-  designNodeId: string | null;
-  appNodeId: string | null;
+  appIdentity?: { appName?: string; appCarrier?: 'app' | 'miniprogram' | 'h5'; platform?: 'ios' | 'android' };
+  issues: Issue[];
   onIssueSaved: () => void;
   onCaptureCanvas: () => Promise<CanvasCapture>;
 
@@ -52,13 +56,6 @@ interface NodeInfoPanelProps {
 
 }
 
-interface IssueContext {
-  source: SaveIssueInput['source'];
-  designNodeId: string | null;
-  appNodeId: string | null;
-  evidence: string;
-}
-
 export const shortClassName = (className: string): string => className.split('.').pop() || className;
 
 const StackList: React.FC<{ stack: StackView; onPick?: (id: string) => void }> = ({
@@ -68,11 +65,78 @@ const StackList: React.FC<{ stack: StackView; onPick?: (id: string) => void }> =
   <div className="stack-rows">
     {[...stack.members].reverse().map(member => <button key={member.id} type="button"
       className={`stack-row${member.id === stack.selectedId ? ' on' : ''}`}
-      title={member.id} onClick={() => onPick?.(member.id)}>
+      onClick={() => onPick?.(member.id)}>
       <span className="stack-name">{member.name}</span><span className="stack-hint">{member.hint}</span>
     </button>)}
   </div>
 );
+
+interface IssueDialogProps {
+  hidden: boolean;
+  busy: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}
+
+const IssueDialog: React.FC<IssueDialogProps> = ({ hidden, busy, onClose, children }) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const opener = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const [position, setPosition] = useState(() => ({ x: Math.max(8, window.innerWidth - 840), y: 80 }));
+  const [dragging, setDragging] = useState(false);
+  const drag = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
+  const clampPosition = (x: number, y: number) => {
+    const rect = dialogRef.current?.getBoundingClientRect();
+    return {
+      x: Math.max(8, Math.min(x, window.innerWidth - (rect?.width ?? 400) - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - (rect?.height ?? 0) - 8)),
+    };
+  };
+  useEffect(() => () => {
+    if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    if (!hidden) dialogRef.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
+  }, [hidden]);
+  useEffect(() => {
+    const clamp = () => setPosition(current => {
+      const next = clampPosition(current.x, current.y);
+      return next.x === current.x && next.y === current.y ? current : next;
+    });
+    const observer = new ResizeObserver(clamp);
+    if (dialogRef.current) observer.observe(dialogRef.current);
+    window.addEventListener('resize', clamp);
+    clamp();
+    return () => { observer.disconnect(); window.removeEventListener('resize', clamp); };
+  }, []);
+  return createPortal(<div ref={dialogRef} className={`issue-dialog${dragging ? ' dragging' : ''}`} role="dialog" aria-labelledby="issue-dialog-title"
+    style={{ left: position.x, top: position.y, visibility: hidden ? 'hidden' : undefined }}
+    onKeyDown={event => {
+      event.stopPropagation();
+      if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose(); }
+    }}
+    onPointerDown={event => {
+      const target = event.target as HTMLElement;
+      if (event.button !== 0 || !target.closest('.issue-dialog-header') || target.closest('button')) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      drag.current = { pointerId: event.pointerId, offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setDragging(true);
+      event.preventDefault();
+    }}
+    onPointerMove={event => {
+      if (drag.current?.pointerId !== event.pointerId) return;
+      setPosition(clampPosition(event.clientX - drag.current.offsetX, event.clientY - drag.current.offsetY));
+    }}
+    onPointerUp={event => {
+      if (drag.current?.pointerId !== event.pointerId) return;
+      drag.current = null;
+      setDragging(false);
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }}
+    onPointerCancel={() => { drag.current = null; setDragging(false); }}>
+    {children}
+  </div>, document.body);
+};
 
 const NodeInfoPanel: React.FC<NodeInfoPanelProps> = ({
   visible,
@@ -80,11 +144,10 @@ const NodeInfoPanel: React.FC<NodeInfoPanelProps> = ({
   comparison,
   spacingActive,
   spacingFields = [],
-  spacingSamples,
   requirementId,
   pairId,
-  designNodeId,
-  appNodeId,
+  appIdentity,
+  issues,
   onIssueSaved,
   onCaptureCanvas,
   inspectionGroups,
@@ -117,9 +180,6 @@ const NodeInfoPanel: React.FC<NodeInfoPanelProps> = ({
     ? resolveProperties('design', groups.design, appAlign, scopes.design)
     : selected?.source === 'app' && groups.app ? resolveProperties('app', groups.app, appAlign, scopes.app) : [];
   const fields = spacingActive ? spacingFields : comparison ? buildInspectionFields(groups, appAlign, scopes) : [];
-  const evidenceValues = fields.length ? manualEvidence(fields, appAlign)
-    : selected ? JSON.stringify({ source: selected.source, node: selected.node, properties: singleProperties.map(({ owner: _owner, ...property }) => property), context: appAlign?.acceptanceContext }) : '';
-  const evidence = evidenceValues + (spacingActive && spacingSamples ? `\n测距元素与矩形：${JSON.stringify(spacingSamples)}` : `\n${inspectionEvidence(groups, scopes)}`);
   const renderInspectionLayers = (source: VerifySource): React.ReactNode => {
     const group = groups[source];
     if (!group || group.members.length <= 1) return null;
@@ -143,59 +203,52 @@ const NodeInfoPanel: React.FC<NodeInfoPanelProps> = ({
       </details>
     </div>;
   };
+  const [nodePreviewCollapsed, setNodePreviewCollapsed] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);
   const [issueSeverity, setIssueSeverity] = useState<IssueSeverity>('P2');
   const [issueDescription, setIssueDescription] = useState('');
-  const [issueImage, setIssueImage] = useState<CanvasCapture | null>(null);
+  const [issueImages, setIssueImages] = useState<Array<{ id: number; capture: CanvasCapture }>>([]);
+  const nextImageId = useRef(0);
   const [issueError, setIssueError] = useState<string | null>(null);
   const [issueBusy, setIssueBusy] = useState(false);
   const [captureBusy, setCaptureBusy] = useState(false);
-  const [issueContext, setIssueContext] = useState<IssueContext | null>(null);
-  const hasIssueTarget = Boolean(designNodeId || appNodeId);
-
-  const showDevNodeId = import.meta.env.DEV && Boolean(designNodeId || appNodeId);
+  const [editingCapture, setEditingCapture] = useState<CanvasCapture | null>(null);
 
   const openIssueForm = (): void => {
-    const source: SaveIssueInput['source'] = designNodeId && appNodeId
-      ? 'both'
-      : designNodeId
-        ? 'design'
-        : 'app';
-    setIssueContext({ source, designNodeId, appNodeId, evidence });
     setIssueSeverity('P2');
     setIssueDescription('');
-    setIssueImage(null);
+    setIssueImages([]);
     setIssueError(null);
     setIssueOpen(true);
   };
 
   const saveIssue = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!issueContext || !issueDescription.trim()) return;
+    if (!issueDescription.trim()) return;
     setIssueBusy(true);
     setIssueError(null);
     try {
+      if (issueImages.length > 0) {
+        let supported = false;
+        try { supported = typeof window.api.verify.issueImagesSupported === 'function' && await window.api.verify.issueImagesSupported(); }
+        catch { /* An older main process does not have the capability handler. */ }
+        if (!supported) throw new Error('当前应用版本尚未启用多图保存，请重启应用后重新截图。');
+      }
       await window.api.verify.saveIssue({
         requirementId,
         pairId,
-        source: issueContext.source,
+        source: 'general',
         position: null,
-        nodeId: issueContext.designNodeId ?? issueContext.appNodeId,
-        designNodeId: issueContext.designNodeId,
-        appNodeId: issueContext.appNodeId,
+        nodeId: null,
         severity: issueSeverity,
         description: issueDescription.trim(),
-        acceptanceEvidence: issueContext.evidence,
-        image: issueImage
-          ? { dataUrl: issueImage.dataUrl, width: issueImage.width, height: issueImage.height }
-          : null,
+        images: issueImages.map(({ capture }) => ({ dataUrl: capture.dataUrl, width: capture.width, height: capture.height })),
       });
       setIssueOpen(false);
       setIssueDescription('');
-      setIssueContext(null);
       onIssueSaved();
     } catch (cause) {
-      setIssueError((cause as Error).message || '保存问题失败');
+      setIssueError((cause instanceof Error ? cause.message : String(cause)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') || '保存问题失败');
     } finally {
       setIssueBusy(false);
     }
@@ -205,9 +258,10 @@ const NodeInfoPanel: React.FC<NodeInfoPanelProps> = ({
     setCaptureBusy(true);
     setIssueError(null);
     try {
-      setIssueImage(await onCaptureCanvas());
+      const capture = await onCaptureCanvas();
+      setEditingCapture(capture);
     } catch (cause) {
-      setIssueError((cause as Error).message || '截取画布失败');
+      setIssueError((cause as Error).message === '已取消截图' ? null : (cause as Error).message || '截图失败');
     } finally {
       setCaptureBusy(false);
     }
@@ -248,94 +302,72 @@ const NodeInfoPanel: React.FC<NodeInfoPanelProps> = ({
     <>
       {visible && (
         <>
-          {}
-          {!overlayMode && showDevNodeId && (
-            <div className="info-dev-nodeid">
-              <span className="dev-nodeid-title">DEV · 选中节点 id</span>
-              {designNodeId && (
-                <div className="dev-nodeid-item">
-                  <span className="src-tag design">设计稿</span>
-                  <code>{designNodeId}</code>
-                </div>
-              )}
-              {appNodeId && (
-                <div className="dev-nodeid-item">
-                  <span className="src-tag app">App</span>
-                  <code>{appNodeId}</code>
-                </div>
-              )}
-            </div>
-          )}
           {content}
           {!overlayMode && comparison && !spacingActive && previewImages && <NodeOverlayPreview
             key={JSON.stringify([pairId, comparison.design.id, comparison.app.nodeId, previewImages.design.imageUrl, previewImages.app.imageUrl])}
             design={{ ...previewImages.design, rect: comparison.design.rect }}
             app={{ ...previewImages.app, rect: { x: comparison.app.x, y: comparison.app.y, width: comparison.app.width, height: comparison.app.height } }}
+            collapsed={nodePreviewCollapsed} onCollapsedChange={setNodePreviewCollapsed}
           />}
 
         </>
       )}
       <div className="issue-create-area">
-        {!issueOpen ? (
-          <button type="button" className="btn issue-create-trigger" disabled={!hasIssueTarget} onClick={openIssueForm}>
-            ＋ 记录问题
-          </button>
-        ) : (
-          <form className="issue-create-form" onSubmit={(event) => void saveIssue(event)}>
-            <div className="issue-create-title">记录问题</div>
-            <div className="issue-target-tags">
-              {issueContext?.designNodeId && <span className="src-tag design">设计稿节点</span>}
-              {issueContext?.appNodeId && <span className="src-tag app">App 节点</span>}
-            </div>
+        <button type="button" className="btn issue-create-trigger" disabled={issueOpen} onClick={openIssueForm}>
+          ＋ 记录问题
+        </button>
+        <IssueList issues={issues} onChanged={onIssueSaved} />
+      </div>
+      {issueOpen && <IssueDialog hidden={captureBusy || Boolean(editingCapture)} busy={issueBusy} onClose={() => setIssueOpen(false)}>
+        <form className="issue-create-form" onSubmit={(event) => void saveIssue(event)}>
+          <header className="issue-dialog-header">
+            <div><h2 id="issue-dialog-title">记录问题</h2><p>拖动标题栏移动 · 可继续操作画布</p></div>
+            <button type="button" className="issue-dialog-close" aria-label="关闭" disabled={issueBusy} onClick={() => setIssueOpen(false)}>×</button>
+          </header>
+          <div className="issue-dialog-body">
+            <div className="snapshot-identity">当前配对：{identityText(appIdentity)} · 保存时记录</div>
             <div className="issue-form-fields">
-              <label>
-                级别
-                <select value={issueSeverity} onChange={(event) => setIssueSeverity(event.target.value as IssueSeverity)}>
-                  <option value="P0">P0 · 阻断</option>
-                  <option value="P1">P1 · 严重</option>
-                  <option value="P2">P2 · 一般</option>
-                </select>
+              <label>问题级别
+                <Select label="问题级别" value={issueSeverity} onChange={value => setIssueSeverity(value as IssueSeverity)}
+                  options={[{ value: 'P0', label: 'P0 · 阻断' }, { value: 'P1', label: 'P1 · 严重' }, { value: 'P2', label: 'P2 · 一般' }]} />
               </label>
             </div>
+            <label className="issue-description-label"><span>问题描述 <span className="issue-required">必填</span></span>
+              <textarea value={issueDescription} onChange={(event) => setIssueDescription(event.target.value)}
+                placeholder="描述实际表现与预期差异" rows={4} required />
+            </label>
             <div className="issue-image-field">
               <div className="issue-image-actions">
-                <span className="issue-image-label">问题图片</span>
+                <span className="issue-image-label">问题图片 <small>选填{issueImages.length > 0 ? ` · ${issueImages.length} 张` : ''}</small></span>
                 <button type="button" className="btn tiny" disabled={issueBusy || captureBusy} onClick={() => void captureCanvas()}>
-                  {captureBusy ? '请拖拽选择…' : issueImage ? '重新截取画布' : '拖拽截取画布'}
+                  {captureBusy ? '请拖拽选择…' : issueImages.length ? '继续截图' : '拖拽截图'}
                 </button>
-                {issueImage && (
-                  <button type="button" className="btn tiny" disabled={issueBusy || captureBusy} onClick={() => setIssueImage(null)}>
-                    移除
-                  </button>
-                )}
               </div>
-              {issueImage ? (
-                <img className="issue-image-preview" src={issueImage.dataUrl} alt="问题截图预览" />
-              ) : (
-                <span className="issue-image-hint">点击后在画布上拖拽选择图片区域</span>
-              )}
+              {issueImages.length ? <div className="issue-image-grid">
+                {issueImages.map(({ id, capture }, index) => <div className="issue-image-item" key={id}>
+                  <img className="issue-image-preview" src={capture.dataUrl} alt={`问题截图 ${index + 1}`} />
+                  <button type="button" className="issue-image-remove" aria-label={`移除问题截图 ${index + 1}`}
+                    disabled={issueBusy || captureBusy} onClick={() => setIssueImages(current => current.filter(item => item.id !== id))}>×</button>
+                </div>)}
+              </div> : <div className="issue-image-hint">可多次截取画布、图层或节点信息；截图时弹窗会暂时隐藏。</div>}
             </div>
-            {issueContext?.evidence && <details className="manual-diagnostics"><summary>随问题保存的验收读数</summary><pre>{issueContext.evidence}</pre></details>}
-            <label className="issue-description-label">
-              问题描述
-              <textarea
-                value={issueDescription}
-                onChange={(event) => setIssueDescription(event.target.value)}
-                placeholder="描述实际表现与预期差异"
-                rows={3}
-                required
-              />
-            </label>
             {issueError && <div className="issue-form-error" role="alert">{issueError}</div>}
-            <div className="issue-form-actions">
-              <button type="button" className="btn tiny" disabled={issueBusy || captureBusy} onClick={() => setIssueOpen(false)}>取消</button>
-              <button type="submit" className="btn primary tiny" disabled={issueBusy || captureBusy || !issueDescription.trim()}>
-                {issueBusy ? '保存中…' : '保存问题'}
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
+          </div>
+          <footer className="issue-form-actions">
+            <button type="button" className="btn" disabled={issueBusy} onClick={() => setIssueOpen(false)}>取消</button>
+            <button type="submit" className="btn primary" disabled={issueBusy || captureBusy || !issueDescription.trim()}>
+              {issueBusy ? '保存中…' : '保存问题'}
+            </button>
+          </footer>
+        </form>
+      </IssueDialog>}
+      {editingCapture && <IssueImageEditor capture={editingCapture}
+        onCancel={() => setEditingCapture(null)}
+        onConfirm={capture => {
+          setIssueImages(current => [...current, { id: nextImageId.current++, capture }]);
+          setEditingCapture(null);
+        }} />}
+
     </>
   );
 };

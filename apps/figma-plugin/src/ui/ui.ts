@@ -24,7 +24,7 @@ let exporting = false;
 const bridge = new BridgeClient();
 /** 去重：同一时刻只允许一次"连接 + 取需求列表"，否则两个 waiter 会撞在同一个槽位上 */
 let macRefresh: Promise<boolean> | null = null;
-/** 上一次渲染过的需求 id 串，用来判断下拉需不需要重建（否则上传进度刷新会把选中项弹掉） */
+/** 上一次渲染过的需求内容，用来避免进度刷新时重建下拉。 */
 let requirementSignature = '';
 
 function send(msg: UIToPluginMessage): void {
@@ -155,7 +155,7 @@ function renderRequirements(items: BridgeRequirementBrief[]): void {
   const select = $<HTMLSelectElement>('mac-requirement');
   // 签名必须把「空列表」和「还没请求过」区分开：两者 join 出来都是空串，
   // 而初值也正是 '' —— 裸 join 会让「Mac 里一个需求都没有」永远渲染不出来。
-  const signature = `${items.length}#${items.map((item) => item.id).join('|')}`;
+  const signature = JSON.stringify(items.map(({ id, name, designCount, pairCount }) => [id, name, designCount, pairCount]));
 
   if (signature !== requirementSignature) {
     requirementSignature = signature;
@@ -225,7 +225,7 @@ function renderMacState(state: BridgeState): void {
     connect.disabled = false;
     connect.textContent = '连接';
     body.hidden = true;
-    setMacHint('在 Mac 应用打开「UI 验收投屏」，等顶栏「插件直传」显示为「就绪」后点「连接」');
+    setMacHint('在 Mac 应用打开「UI 验收助手」，等顶栏「插件直传」显示为「就绪」后点「连接」');
   }
 
   // 错误信息优先于引导文案 —— 它通常就是"为什么连不上"的答案
@@ -322,6 +322,7 @@ async function sendToMac(payload: {
       setStatus(summary);
     }
     send({ type: 'NOTIFY', message: `已发送到 Mac 应用：${result.frames.length} 个导出目标` });
+    void refreshMac();
   } catch (error) {
     fallbackDownload(payload, (error as Error).message);
   }
@@ -366,6 +367,16 @@ $('export').onclick = () => {
 };
 
 $('mac-connect').onclick = () => void refreshMac();
+
+// Mac 中的配对和设计稿可能由其他操作修改；展开下拉时暂不刷新，避免打断选择。
+window.setInterval(() => {
+  if (bridge.getState().phase === 'ready' && !document.hidden && document.activeElement !== $('mac-requirement')) {
+    void refreshMac();
+  }
+}, 5000);
+$('mac-requirement').addEventListener('blur', () => {
+  if (bridge.getState().phase === 'ready') void refreshMac();
+});
 $('mac-conflict-skip').onclick = () => setConflict('skip');
 $('mac-conflict-replace').onclick = () => setConflict('replace');
 // 让注释文案和 html 里预设的 .on 保持一致（真源是 mac-conflict 那个隐藏 value）

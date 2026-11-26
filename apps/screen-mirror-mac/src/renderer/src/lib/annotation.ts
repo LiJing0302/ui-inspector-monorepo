@@ -1,6 +1,9 @@
 import type { VerifySource } from '@shared/verify';
 
-export type AnnotationTool = 'picker' | 'rect' | 'arrow';
+export const DEFAULT_ANNOTATION_COLOR = '#ef4444';
+
+export type AnnotationTool = 'picker' | 'rect' | 'arrow' | 'text';
+export type AnnotationSource = VerifySource | 'canvas';
 
 export interface AnnotationPoint {
   x: number;
@@ -10,15 +13,44 @@ export interface AnnotationPoint {
 export interface RasterAnnotation {
   id: string;
   kind: Exclude<AnnotationTool, 'picker'>;
-  source: VerifySource;
+  source: AnnotationSource;
   start: AnnotationPoint;
   end: AnnotationPoint;
+  color?: string;
+  text?: string;
+}
+
+/** Convert a viewport point to unscaled canvas coordinates, including blank space. */
+export function canvasAnnotationPoint(point: AnnotationPoint, translation: AnnotationPoint, zoom: number): AnnotationPoint {
+  return { x: (point.x - translation.x) / zoom, y: (point.y - translation.y) / zoom };
 }
 
 export interface ColorSample {
   source: VerifySource;
   color: string;
   point: AnnotationPoint;
+}
+
+export interface PinnedColorSample extends ColorSample { id: string }
+export type StoredColorPins = PinnedColorSample[] | ColorSample | null;
+
+/** Preserve a single pin saved by an earlier session. */
+export function normalizeColorPins(value: StoredColorPins): PinnedColorSample[] {
+  return Array.isArray(value) ? value : value ? [{ ...value, id: 'legacy' }] : [];
+}
+
+export function appendColorPin(value: StoredColorPins, sample: ColorSample): PinnedColorSample[] {
+  const pins = normalizeColorPins(value);
+  const next = pins.reduce((max, pin) => Math.max(max, Number(/^pin-(\d+)$/.exec(pin.id)?.[1] ?? 0)), 0) + 1;
+  return [...pins, { ...sample, id: `pin-${next}` }];
+}
+
+/** Convert a frame-local sample into viewport coordinates after pan and zoom. */
+export function colorSamplePosition(point: AnnotationPoint, frame: { left: number; top: number; width: number },
+  viewport: { left: number; top: number }, logicalWidth: number): AnnotationPoint | null {
+  if (!Number.isFinite(logicalWidth) || logicalWidth <= 0 || !Number.isFinite(frame.width) || frame.width <= 0) return null;
+  const scale = frame.width / logicalWidth;
+  return { x: frame.left - viewport.left + point.x * scale, y: frame.top - viewport.top + point.y * scale };
 }
 
 /**

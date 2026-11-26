@@ -1,10 +1,12 @@
-import React, { useId, useState } from 'react';
+import React from 'react';
 
 import type { AppSnapshotMeta, DesignAssetMeta, MatchPairMeta, PairDraft } from '@shared/verify';
 
 import { appSnapshotUrl, designAssetUrl } from '../lib/assets';
+import { identityText, useSnapshotFilters } from './SnapshotFilters';
 
 interface PairListProps {
+  collapsed: boolean;
   requirementId: string;
   pairs: MatchPairMeta[];
   designById: Map<string, DesignAssetMeta>;
@@ -54,6 +56,7 @@ const Thumb: React.FC<{ kind: 'design' | 'app'; url?: string; label: string }> =
  * 免得点进去才发现配错了。选中项就是右侧「页面匹配」里被替换的对象。
  */
 const PairList: React.FC<PairListProps> = ({
+  collapsed,
   requirementId,
   pairs,
   designById,
@@ -69,14 +72,19 @@ const PairList: React.FC<PairListProps> = ({
   onExport,
   exportingId,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
-  const contentId = useId();
+  const { matches, control } = useSnapshotFilters([...appById.values()]);
+  // 创建时间相同的配对按写入顺序倒排，保证后创建的仍在前面。
+  const visiblePairs = pairs
+    .map((pair, index) => ({ pair, index }))
+    .filter(({ pair }) => matches(appById.get(pair.appSnapshotId)))
+    .sort((a, b) => (b.pair.createdAt ?? '').localeCompare(a.pair.createdAt ?? '') || b.index - a.index)
+    .map(({ pair }) => pair);
   const draftDesign = draft?.designAssetId ? designById.get(draft.designAssetId) : undefined;
   const draftApp = draft?.appSnapshotId ? appById.get(draft.appSnapshotId) : undefined;
 
   return (
-    <aside className={`pairs${collapsed ? ' collapsed' : ''}`} aria-label="配对列表">
-      <div className="pairs-head">
+    <aside id="workspace-pairs-panel" className={`pairs${collapsed ? ' collapsed' : ''}`} aria-label="配对列表" aria-hidden={collapsed} {...(collapsed ? { inert: '' } : {})}>
+      <div className="pairs-head" aria-hidden={collapsed} {...(collapsed ? { inert: '' } : {})}>
         <div className="pairs-head-content" aria-hidden={collapsed} {...(collapsed ? { inert: '' } : {})}>
           <span className="pairs-title">
             配对 <b>{pairs.length}</b>
@@ -91,20 +99,11 @@ const PairList: React.FC<PairListProps> = ({
             ＋ 新建配对
           </button>
         </div>
-        <button type="button" className="pairs-toggle"
-          aria-label={collapsed ? '展开配对列表' : '折叠配对列表'}
-          title={collapsed ? '展开配对列表' : '折叠配对列表'}
-          aria-expanded={!collapsed} aria-controls={contentId}
-          onClick={() => setCollapsed(value => !value)}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
-            <path d="M6 2.5v11" />
-            <path className="pairs-toggle-chevron" d="m11 6-2 2 2 2" />
-          </svg>
-        </button>
       </div>
 
-      <div className="pairs-scroll" id={contentId} aria-hidden={collapsed} {...(collapsed ? { inert: '' } : {})}>
+      <div className="pairs-scroll" aria-hidden={collapsed} {...(collapsed ? { inert: '' } : {})}>
+        {control}
+        {activeId && !draft && !visiblePairs.some(pair => pair.id === activeId) && <div className="snapshot-filter-notice">当前验收配对不在筛选结果中，请选择列表中的配对。</div>}
         {draft && (
           <div className="pair-card draft active">
             <div className="pair-title">
@@ -158,7 +157,8 @@ const PairList: React.FC<PairListProps> = ({
           </div>
         )}
 
-        {pairs.map((pair, index) => {
+        {pairs.length > 0 && visiblePairs.length === 0 && <div className="empty small">没有符合筛选条件的配对</div>}
+        {visiblePairs.map((pair, index) => {
           const design = designById.get(pair.designAssetId);
           const app = appById.get(pair.appSnapshotId);
           const issueCount = issueCountByPair.get(pair.id) ?? 0;
@@ -178,6 +178,7 @@ const PairList: React.FC<PairListProps> = ({
               <div className="pair-sub" title={app?.label ?? '未知截图'}>
                 ↔ {app?.label ?? '未知截图'}
               </div>
+              <div className="snapshot-identity">{identityText(app)}</div>
               <div className="pair-thumbs">
                 <Thumb
                   kind="design"

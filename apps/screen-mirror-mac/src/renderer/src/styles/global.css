@@ -256,3 +256,5 @@ button.ghost:disabled {
 [hidden] {
   display: none !important;
 }
+
+.network-address-select { width: 220px; }

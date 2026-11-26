@@ -48,3 +48,12 @@ export function nodeOverlayLayout(design: NodeOverlaySource, app: NodeOverlaySou
   return { scale, view, designImage: imageRect(design, 1), appImage: imageRect(app, scale),
     designBounds: { x: 0, y: 0, width: design.rect.width, height: design.rect.height }, appBounds };
 }
+
+/** Hit-test the shifted screenshot, including the area outside the selected node. */
+export function pointInNodeOverlayScreenshot(
+  point: { x: number; y: number }, image: Rect, offset: { x: number; y: number },
+): boolean {
+  const x = point.x - offset.x;
+  const y = point.y - offset.y;
+  return x >= image.x && x <= image.x + image.width && y >= image.y && y <= image.y + image.height;
+}

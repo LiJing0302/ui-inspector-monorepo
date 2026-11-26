@@ -1,5 +1,7 @@
 # UI Inspector Monorepo
 
+产品背景与功能请见 [产品介绍](docs/UI验收助手-产品介绍.md)，操作流程请见 [用户使用指南](docs/用户使用指南.md)，项目接入和开发文档请见 [中文 Wiki](docs/wiki/README.md)。
+
 This is a new, isolated workspace for the four cooperating products:
 
 - `apps/screen-mirror-mac`: Electron/macOS mirror and acceptance app.

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import type { MatchPairMeta, PairDraft, RequirementMeta } from '@shared/verify';
 import type { ExportPairDebugResult, VerifyPairView } from '@shared/ipc';
@@ -7,9 +8,11 @@ import CanvasBoard from '../components/CanvasBoard';
 import MatchBoard from '../components/MatchBoard';
 import PairList from '../components/PairList';
 import { canvasMaterialSignature, canvasSessionKey, dropCanvasSession } from '../hooks/useCanvasSession';
+import { prepareFeishuLink, type PendingFeishuTable } from '../lib/feishuLink';
 
 interface VerifyWorkspacePageProps {
   requirementId: string;
+  headerCenter: HTMLElement | null;
   onBack: () => void;
   onNameChange: (name: string) => void;
   /** 插件直传导入后由 App 递增，用来触发静默重新拉取（素材与配对会变） */
@@ -17,6 +20,24 @@ interface VerifyWorkspacePageProps {
 }
 
 type WorkspaceTab = 'match' | 'canvas';
+
+const MissingFeishuTableDialog: React.FC<{ tableName: string; busy: boolean; error: string | null; onIgnore: () => void; onCreate: () => void }> = ({ tableName, busy, error, onIgnore, onCreate }) => {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close(); }, []);
+  return createPortal(<dialog ref={ref} className="requirement-create-dialog missing-feishu-dialog" aria-labelledby="missing-feishu-title"
+    onCancel={event => { event.preventDefault(); if (!busy) onIgnore(); }}>
+    <div className="requirement-create-header"><div><h2 id="missing-feishu-title">找不到飞书数据表</h2></div></div>
+    <div className="missing-feishu-body">
+      <p>关联的数据表“{tableName}”已找不到，可能已在飞书中被删除。</p>
+      <p>自动创建后，将在原多维表格中新建数据表，并重新同步本需求的已有问题。选择忽略可继续使用需求，飞书同步暂时无法完成。</p>
+      {error && <div className="alert error" role="alert">{error}</div>}
+    </div>
+    <div className="requirement-create-actions">
+      <button type="button" className="btn" disabled={busy} onClick={onIgnore}>忽略</button>
+      <button type="button" className="btn primary" disabled={busy} onClick={onCreate}>{busy ? '创建中…' : '自动创建表'}</button>
+    </div>
+  </dialog>, document.body);
+};
 
 /**
  * 验收工作台：一次验收的全部动作都在这一个页面里完成。
@@ -30,6 +51,7 @@ type WorkspaceTab = 'match' | 'canvas';
  */
 const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
   requirementId,
+  headerCenter,
   onBack,
   onNameChange,
   reloadToken = 0,
@@ -38,27 +60,20 @@ const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
   const [pairs, setPairs] = useState<VerifyPairView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deletionStatus, setDeletionStatus] = useState<{ pending: number; error?: string }>({ pending: 0 });
+  const [dismissedDeletionError, setDismissedDeletionError] = useState<string | null>(null);
+  const [dismissedIssueErrors, setDismissedIssueErrors] = useState<Record<string, string>>({});
+  const [missingFeishuLinkId, setMissingFeishuLinkId] = useState<string | null>(null);
+  const [recreateBusy, setRecreateBusy] = useState(false);
+  const [recreateError, setRecreateError] = useState<string | null>(null);
+  const pendingFeishuTable = useRef<PendingFeishuTable>();
 
   const [tab, setTab] = useState<WorkspaceTab>('canvas');
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draft, setDraft] = useState<PairDraft | null>(null);
   const [toolbarContainer, setToolbarContainer] = useState<HTMLDivElement | null>(null);
-
-  // 工具栏只覆盖画布；其高度用于避让浮动面板，不缩小可拖拽的视口。
-  useLayoutEffect(() => {
-    const workspace = toolbarContainer?.parentElement;
-    if (!toolbarContainer || !workspace) return;
-    const update = (): void => {
-      workspace.style.setProperty('--workspace-tools-height', `${toolbarContainer.offsetHeight}px`);
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(toolbarContainer);
-    return () => {
-      observer.disconnect();
-      workspace.style.removeProperty('--workspace-tools-height');
-    };
-  }, [toolbarContainer]);
+  const [panelContainer, setPanelContainer] = useState<HTMLDivElement | null>(null);
+  const [openPanel, setOpenPanel] = useState<'pairs' | 'layers' | null>('pairs');
 
   /** 正在导出的配对 id（按钮转「导出中…」）；同一时刻只允许一个 */
   const [exportingId, setExportingId] = useState<string | null>(null);
@@ -68,20 +83,26 @@ const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
   // 首次载入按「有没有配对」决定落哪个 tab；之后不再覆盖用户的手动切换
   const initedForRef = useRef<string>('');
 
-  const load = useCallback(async (): Promise<void> => {
+  const load = useCallback(async (createdPairId?: string): Promise<void> => {
     setError(null);
     try {
-      const [req, views] = await Promise.all([
+      const [req, views, deletions] = await Promise.all([
         window.api.verify.getRequirement(requirementId),
         window.api.verify.getPairs(requirementId),
+        window.api.verify.getFeishuDeletionStatus(requirementId),
       ]);
+      setDeletionStatus(deletions);
+      if (createdPairId && !views.some(view => view.meta.id === createdPairId)) {
+        throw new Error('配对已保存，但暂时无法加载，请刷新后查看');
+      }
       setRequirement(req);
       setPairs(views);
       if (req) onNameChange(req.name);
 
       setActiveId((current) =>
-        views.some((view) => view.meta.id === current) ? current : (views[0]?.meta.id ?? null),
+        createdPairId ?? (views.some((view) => view.meta.id === current) ? current : (views[0]?.meta.id ?? null)),
       );
+      if (createdPairId) setDraft(null);
 
       if (initedForRef.current !== requirementId) {
         initedForRef.current = requirementId;
@@ -98,6 +119,55 @@ const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
   useEffect(() => {
     void load();
   }, [load, reloadToken]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setMissingFeishuLinkId(null);
+    pendingFeishuTable.current = undefined;
+    void window.api.verify.checkFeishuTable(requirementId).then(result => {
+      if (!cancelled && result && !result.exists) setMissingFeishuLinkId(result.linkId);
+    }).catch(cause => {
+      if (!cancelled) setError(`检查飞书数据表失败：${(cause instanceof Error ? cause.message : String(cause)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')}`);
+    });
+    return () => { cancelled = true; };
+  }, [requirementId]);
+
+  const recreateFeishuTable = useCallback(async () => {
+    if (!requirement?.feishu || !missingFeishuLinkId || recreateBusy) return;
+    setRecreateBusy(true);
+    setRecreateError(null);
+    try {
+      const link = await prepareFeishuLink({
+        url: requirement.feishu.url, requirementName: requirement.name, pending: pendingFeishuTable.current,
+        onCreated: pending => { pendingFeishuTable.current = pending; }, api: window.api.verify,
+      });
+      const updated = await window.api.verify.replaceMissingFeishuTable(requirement.id, missingFeishuLinkId, link);
+      setRequirement(updated);
+      setMissingFeishuLinkId(null);
+      pendingFeishuTable.current = undefined;
+    } catch (cause) {
+      setRecreateError((cause instanceof Error ? cause.message : String(cause)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
+    } finally { setRecreateBusy(false); }
+  }, [requirement, missingFeishuLinkId, recreateBusy]);
+
+  useEffect(() => {
+    if (!deletionStatus.error) setDismissedDeletionError(null);
+  }, [deletionStatus.error]);
+
+  useEffect(() => {
+    setDismissedIssueErrors(current => {
+      const next = Object.fromEntries(Object.entries(current).filter(([id, message]) =>
+        requirement?.issues.some(issue => issue.id === id && issue.feishuSync?.status === 'failed' && (issue.feishuSync.error || '同步失败') === message),
+      ));
+      return Object.keys(next).length === Object.keys(current).length ? current : next;
+    });
+  }, [requirement]);
+
+  useEffect(() => window.api.verify.onFeishuSyncChanged(id => {
+    if (id !== requirementId) return;
+    void window.api.verify.getRequirement(id).then(setRequirement).catch(() => {});
+    void window.api.verify.getFeishuDeletionStatus(id).then(setDeletionStatus).catch(() => {});
+  }), [requirementId]);
 
   const pairMetas: MatchPairMeta[] = useMemo(() => pairs.map((view) => view.meta), [pairs]);
 
@@ -148,9 +218,7 @@ const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
           designAssetId: completed.designAssetId,
           appSnapshotId: completed.appSnapshotId,
         });
-        setDraft(null);
-        setActiveId(created.id);
-        await load();
+        await load(created.id);
       } catch (cause) {
         setError((cause as Error).message);
       }
@@ -258,21 +326,20 @@ const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
 
   const handleDeletePair = useCallback(
     (pairId: string): void => {
-      const confirmed = window.confirm('删除这个配对？\n\n该配对下已记录的问题也会被一并删除，且不可恢复。');
+      const confirmed = window.confirm('删除这个配对？\n\n该配对下已记录的问题及其在飞书多维表格中的对应记录也会一并删除，且不可恢复。飞书同步失败时会自动重试。');
       if (!confirmed) return;
       void (async () => {
         try {
           await window.api.verify.deletePair(pairId);
           // 配对没了，它的画布会话也没有主语了 —— 顺手清掉，别留着几百节点的选中引用
           dropCanvasSession(pairId);
-          if (activeId === pairId) setActiveId(null);
           await load();
         } catch (cause) {
           setError((cause as Error).message);
         }
       })();
     },
-    [activeId, load],
+    [load],
   );
 
   /**
@@ -295,7 +362,7 @@ const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
       ).length;
       const detail =
         cascaded > 0
-          ? `引用它的 ${cascaded} 个配对及其下的问题记录会一并删除，不可恢复。`
+          ? `引用它的 ${cascaded} 个配对、其下的问题及飞书多维表格中的对应记录会一并删除，不可恢复。飞书同步失败时会自动重试。`
           : '当前没有任何配对它，删除后不影响已有验收内容。';
 
       const confirmed = window.confirm(
@@ -365,58 +432,97 @@ const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
       })
     : '';
 
+  const layersAvailable = tab === 'canvas' && !!canvasPair;
+  const activePanel = openPanel === 'layers' && !layersAvailable ? 'pairs' : openPanel;
+
   return (
     <main className="workspace">
-      <div className="workspace-tabs">
-        <button
-          type="button"
-          className={`workspace-tab${tab === 'match' ? ' active' : ''}`}
-          onClick={() => setTab('match')}
-        >
-          页面匹配
-        </button>
-        <button
-          type="button"
-          className={`workspace-tab${tab === 'canvas' ? ' active' : ''}`}
-          onClick={() => setTab('canvas')}
-        >
-          画布验收
-          {pairs.length > 0 && <span className="tab-count">{pairs.length}</span>}
-        </button>
-      </div>
+      {missingFeishuLinkId && requirement.feishu?.id === missingFeishuLinkId && <MissingFeishuTableDialog tableName={requirement.feishu.tableName} busy={recreateBusy} error={recreateError} onIgnore={() => setMissingFeishuLinkId(null)} onCreate={() => void recreateFeishuTable()} />}
+      {headerCenter && createPortal(
+        <nav className="workspace-tabs" aria-label="验收工作区视图">
+          <button
+            type="button"
+            className={`workspace-tab${tab === 'match' ? ' active' : ''}`}
+            aria-pressed={tab === 'match'}
+            onClick={() => setTab('match')}
+          >
+            页面匹配
+          </button>
+          <button
+            type="button"
+            className={`workspace-tab${tab === 'canvas' ? ' active' : ''}`}
+            aria-pressed={tab === 'canvas'}
+            onClick={() => setTab('canvas')}
+          >
+            画布验收
+            {pairs.length > 0 && <span className="tab-count">{pairs.length}</span>}
+          </button>
+        </nav>, headerCenter)}
 
       <div className="workspace-content" role="region" aria-label="画布">
         <div className="workspace-tools" ref={setToolbarContainer} />
-        <PairList
-          requirementId={requirementId}
-          pairs={pairMetas}
-          designById={designById}
-          appById={appById}
-          activeId={draft ? null : activeId}
-          issueCountByPair={issueCountByPair}
-          draft={draft}
-          canCreate={canCreate}
-          onSelect={(id) => {
-            setDraft(null);
-            setActiveId(id);
-          }}
-          onDelete={handleDeletePair}
-          // 新建配对的两侧都在「页面匹配」里点选，所以顺手把右侧切过去 ——
-          // 否则在「画布验收」下点这一颗按钮，只看到左列表多出一条草稿，
-          // 而真正要操作的那一屏还在 tab 后面，像是点了没反应。
-          onCreate={() => {
-            setDraft({});
-            setTab('match');
-          }}
-          onCancelDraft={() => setDraft(null)}
-          onExport={handleExportPair}
-          exportingId={exportingId}
-        />
+        <div className="workspace-notifications" aria-live="polite">
+          {error && <div className="workspace-notification error" role="alert">
+            <div className="workspace-notification-copy"><strong>操作失败</strong><p>{error}</p></div>
+            <button type="button" aria-label="关闭错误提示" onClick={() => setError(null)}>×</button>
+          </div>}
+          {requirement.issues.filter(issue => issue.feishuSync?.status === 'failed' && dismissedIssueErrors[issue.id] !== (issue.feishuSync.error || '同步失败')).map(issue => <div key={issue.id} className="workspace-notification error" role="alert">
+            <div className="workspace-notification-copy"><strong>飞书问题同步失败</strong><p>{issue.feishuSync?.error || '同步失败'}</p><small>问题：{issue.description} · 将自动重试</small></div>
+            <button type="button" aria-label="关闭飞书问题同步错误提示" onClick={() => setDismissedIssueErrors(current => ({ ...current, [issue.id]: issue.feishuSync?.error || '同步失败' }))}>×</button>
+          </div>)}
+          {deletionStatus.error && deletionStatus.error !== dismissedDeletionError && <div className="workspace-notification error" role="alert">
+            <div className="workspace-notification-copy"><strong>飞书问题删除同步失败</strong><p>{deletionStatus.error}</p><small>将自动重试</small></div>
+            <button type="button" aria-label="关闭飞书同步错误提示" onClick={() => setDismissedDeletionError(deletionStatus.error ?? null)}>×</button>
+          </div>}
+        </div>
+        <div className="workspace-side-panel" ref={setPanelContainer}>
+          <div className="workspace-panel-header" aria-label="工作区面板">
+            <button type="button" className={`workspace-panel-tab${activePanel === 'pairs' ? ' active' : ''}`}
+              aria-expanded={activePanel === 'pairs'} aria-controls="workspace-pairs-panel"
+              onPointerDown={event => { if (event.button === 0) { event.preventDefault(); if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur(); } }}
+              onClick={() => setOpenPanel(activePanel === 'pairs' ? null : 'pairs')}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="1.5" y="3" width="5" height="10" rx="1.3" /><rect x="9.5" y="3" width="5" height="10" rx="1.3" /><path d="M6.5 8h3" /></svg>
+              <span>配对</span><span className="workspace-panel-count">{pairs.length}</span>
+            </button>
+            <button type="button" className={`workspace-panel-tab${activePanel === 'layers' ? ' active' : ''}`}
+              aria-expanded={activePanel === 'layers'} aria-controls={layersAvailable ? 'workspace-layers-panel' : undefined}
+              disabled={!layersAvailable} title={layersAvailable ? '图层' : '请先进入画布验收并选择配对'}
+              onPointerDown={event => { if (event.button === 0) { event.preventDefault(); if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur(); } }}
+              onClick={() => setOpenPanel(activePanel === 'layers' ? null : 'layers')}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m8 2 6 3.3L8 8.6 2 5.3 8 2Z" /><path d="m2 8 6 3.3L14 8M2 10.7 8 14l6-3.3" /></svg>
+              <span>图层</span>
+            </button>
+          </div>
+          <PairList
+            collapsed={activePanel !== 'pairs'}
+            requirementId={requirementId}
+            pairs={pairMetas}
+            designById={designById}
+            appById={appById}
+            activeId={draft ? null : activeId}
+            issueCountByPair={issueCountByPair}
+            draft={draft}
+            canCreate={canCreate}
+            onSelect={(id) => {
+              setDraft(null);
+              setActiveId(id);
+            }}
+            onDelete={handleDeletePair}
+            // 新建配对的两侧都在「页面匹配」里点选，所以顺手把右侧切过去 ——
+            // 否则在「画布验收」下点这一颗按钮，只看到左列表多出一条草稿，
+            // 而真正要操作的那一屏还在 tab 后面，像是点了没反应。
+            onCreate={() => {
+              setDraft({});
+              setTab('match');
+            }}
+            onCancelDraft={() => setDraft(null)}
+            onExport={handleExportPair}
+            exportingId={exportingId}
+          />
+        </div>
 
         <section className="workspace-main">
           <div className="workspace-body">
-            {error && <div className="alert error flush">{error}</div>}
-
             {exportError && (
               <div className="alert error flush">
                 <span>导出失败：{exportError}</span>
@@ -467,6 +573,8 @@ const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
               />
             ) : canvasPair ? (
               <CanvasBoard
+                layersOpen={activePanel === 'layers'}
+                panelContainer={panelContainer}
                 /*
                   换配对即重建：清掉上一页的节点选中态，别让两个槽停在别的页面的节点上。
                   素材指纹（含「覆盖重导」这一路）也进 key：配对本身还是那一条，
@@ -474,6 +582,7 @@ const VerifyWorkspacePage: React.FC<VerifyWorkspacePageProps> = ({
                 */
                 key={canvasSessionKey(canvasPair.meta.id, canvasSignature)}
                 pair={canvasPair}
+                issues={(requirement?.issues ?? []).filter(issue => issue.pairId === canvasPair.meta.id)}
                 signature={canvasSignature}
                 toolbarContainer={toolbarContainer}
                 onIssuesChanged={() => void load()}

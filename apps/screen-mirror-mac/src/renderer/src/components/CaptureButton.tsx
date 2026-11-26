@@ -155,11 +155,6 @@ const CaptureButton: React.FC<CaptureButtonProps> = ({ requirementId, onCaptured
   return (
     <div className="capture-zone">
       <div className="capture-hint">
-        <div>
-          快照会落到 Mac 上<strong>当前打开的这个需求</strong>。下面两条路二选一 ——
-          插着线时手机会自动优先走线，不用手动切。
-        </div>
-
         <div className="capture-method">
           <div className="capture-hint-title">方式一 USB 直连（Android）</div>
           <div className={authorized.length > 0 ? 'capture-plain ready' : 'capture-plain'}>

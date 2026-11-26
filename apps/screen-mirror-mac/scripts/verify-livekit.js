@@ -4,7 +4,7 @@ const os = require('node:os');
 const { app, BrowserWindow, ipcMain } = require('electron');
 const project = path.join(__dirname, '..');
 const packaged = process.argv.includes('--packaged');
-const appResources = path.join(project, 'dist', process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'UI 验收投屏.app', 'Contents', 'Resources');
+const appResources = path.join(project, 'dist', process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'UI 验收助手.app', 'Contents', 'Resources');
 const root = packaged ? path.join(appResources, 'app.asar') : project;
 const resources = path.join(packaged ? appResources : project, 'resources');
 const LiveKitSession = require(path.join(root, 'src', 'livekitSession'));

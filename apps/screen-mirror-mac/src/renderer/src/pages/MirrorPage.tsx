@@ -1,3 +1,4 @@
+import Select from '../components/Select';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useScrcpyDecoder } from '../hooks/useScrcpyDecoder';
@@ -267,7 +268,7 @@ const MirrorPage: React.FC = () => {
     <div className="app-root">
       <header className="topbar">
         <div className="topbar-left">
-          <div className="brand">UI 验收投屏</div>
+          <div className="brand">UI 验收助手</div>
           <button className="verify-entry" onClick={handleOpenVerify} title="打开设计稿验收窗口">
             设计验收 →
           </button>
@@ -294,13 +295,8 @@ const MirrorPage: React.FC = () => {
         {!isAndroid ? (
           <div className="field">
             <label>iPhone 可访问的 Mac 网卡</label>
-            <select value={iphoneAddress} onChange={(e) => setIphoneAddress(e.target.value)}>
-              {addresses.map(({ name, address }) => (
-                <option key={`${name}-${address}`} value={address}>
-                  {name} — {address}
-                </option>
-              ))}
-            </select>
+            <Select className="network-address-select" label="iPhone 可访问的 Mac 网卡" value={iphoneAddress} onChange={setIphoneAddress}
+              options={addresses.map(({ name, address }) => ({ value: address, label: `${name} — ${address}` }))} />
             <div className="pairing-info">{pairingInfo}</div>
           </div>
         ) : (

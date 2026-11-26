@@ -84,6 +84,17 @@ public class UiAcceptanceModule extends ReactContextBaseJavaModule {
     }
 
     @ReactMethod
+    public void getAcceptanceAddress(@NonNull Promise promise) {
+        promise.resolve(getReactApplicationContext().getSharedPreferences("ui_acceptance", 0).getString("mac_address", null));
+    }
+
+    @ReactMethod
+    public void setAcceptanceAddress(@NonNull String address, @NonNull Promise promise) {
+        getReactApplicationContext().getSharedPreferences("ui_acceptance", 0).edit().putString("mac_address", address).apply();
+        promise.resolve(true);
+    }
+
+    @ReactMethod
     public void start(@Nullable ReadableMap config, @NonNull Promise promise) {
         mainHandler.post(() -> {
             try {

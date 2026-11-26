@@ -1,5 +1,5 @@
 /**
- * 插件 UI ↔ Mac 应用「UI 验收投屏」的直传客户端。
+ * 插件 UI ↔ Mac 应用「UI 验收助手」的直传客户端。
  *
  * 跑在 UI iframe 里 —— **主线程（code.ts）没有任何网络能力**，这是 Figma 的沙箱限制，
  * 所以网络动作只能放在这一层。好在 zip 字节流本来就已经通过 `EXPORT_DONE` 递到 UI 了，
@@ -34,7 +34,7 @@ const IMPORT_TIMEOUT_MS = 120_000;
 
 /** 连不上时的提示必须可以直接照做，否则用户只会看到"点了没反应" */
 function unreachableHint(port: number): string {
-  return `连不上 localhost:${port}。请确认 Mac 应用「UI 验收投屏」已打开，且顶栏「插件直传」显示为「就绪」。`;
+  return `连不上 localhost:${port}。请确认 Mac 应用「UI 验收助手」已打开，且顶栏「插件直传」显示为「就绪」。`;
 }
 
 /**

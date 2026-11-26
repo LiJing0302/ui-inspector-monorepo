@@ -13,6 +13,7 @@ import type {
   BridgeStatus,
   CaptureAndroidInput,
   CreateRequirementInput,
+  UpdateRequirementInput,
   DeleteAssetInput,
   ExportPairDebugInput,
   ExportPairDebugResult,
@@ -52,15 +53,30 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 
 /** 验收工作流：全部走 invoke，只传纯数据 */
 const verify: VerifyApi = {
+  getFeishuCredentialStatus: () => ipcRenderer.invoke('verify:feishu-credential-status'),
+  createFeishuTable: input => ipcRenderer.invoke('verify:feishu-create-table', input),
+  resolveFeishuLink: url => ipcRenderer.invoke('verify:feishu-resolve-link', url),
+  listFeishuFields: input => ipcRenderer.invoke('verify:feishu-fields', input),
+  ensureFeishuFields: input => ipcRenderer.invoke('verify:feishu-ensure-fields', input),
+  getFeishuDeletionStatus: requirementId => ipcRenderer.invoke('verify:feishu-deletion-status', requirementId),
+  checkFeishuTable: requirementId => ipcRenderer.invoke('verify:feishu-check-table', requirementId),
+  replaceMissingFeishuTable: (requirementId, expectedLinkId, link) => ipcRenderer.invoke('verify:feishu-replace-missing-table', requirementId, expectedLinkId, link),
+  retryFeishuIssue: (requirementId, issueId) => ipcRenderer.invoke('verify:feishu-retry', requirementId, issueId),
+  onFeishuSyncChanged: listener => subscribe<string>('verify:feishu-sync-changed', listener),
   listRequirements: (): Promise<RequirementMeta[]> => ipcRenderer.invoke('verify:req-list'),
 
   createRequirement: (input: CreateRequirementInput): Promise<RequirementMeta> =>
     ipcRenderer.invoke('verify:req-create', input),
 
+  updateRequirement: (input: UpdateRequirementInput): Promise<RequirementMeta> =>
+    ipcRenderer.invoke('verify:req-update', input),
+
   deleteRequirement: (id: string): Promise<void> => ipcRenderer.invoke('verify:req-delete', id),
 
   getRequirement: (id: string): Promise<RequirementMeta | null> =>
     ipcRenderer.invoke('verify:req-get', id),
+
+  saveFigmaPlugin: (): Promise<boolean> => ipcRenderer.invoke('verify:save-figma-plugin'),
 
   pickImportPath: (): Promise<string | null> => ipcRenderer.invoke('verify:pick-import-path'),
 
@@ -116,6 +132,7 @@ const verify: VerifyApi = {
   exportGroundTruth: (input: ExportGroundTruthInput): Promise<ExportGroundTruthResult> =>
     ipcRenderer.invoke('verify:ground-truth-export', input),
 
+  updateSnapshotIdentity: input => ipcRenderer.invoke('verify:snapshot-identity', input),
   renameSnapshot: (input: RenameSnapshotInput): Promise<void> =>
     ipcRenderer.invoke('verify:snapshot-rename', input),
 
@@ -129,6 +146,8 @@ const verify: VerifyApi = {
     ipcRenderer.invoke('verify:pair-save', input),
 
   deletePair: (id: string): Promise<void> => ipcRenderer.invoke('verify:pair-delete', id),
+
+  issueImagesSupported: (): Promise<boolean> => ipcRenderer.invoke('verify:issue-images-supported'),
 
   saveIssue: (input: SaveIssueInput): Promise<Issue> => ipcRenderer.invoke('verify:issue-save', input),
 

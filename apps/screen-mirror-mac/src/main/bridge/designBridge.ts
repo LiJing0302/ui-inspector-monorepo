@@ -333,7 +333,7 @@ export class DesignBridge {
     this.send(session, {
       type: 'welcome',
       protocol: BRIDGE_PROTOCOL_VERSION,
-      app: 'UI 验收投屏',
+      app: 'UI 验收助手',
       version: app.getVersion(),
       host: BRIDGE_HOST,
       port: this.port,

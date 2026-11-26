@@ -9,7 +9,10 @@ const r = (...p: string[]): string => resolve(here, ...p);
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@ui-inspector/protocol'] })],
+    // Bundle main-process libraries and their transitive dependencies: electron-builder
+    // does not reliably collect nested pnpm dependencies into the packaged app.
+    // Keep ws external so its optional native optimizations safely fall back to JS.
+    plugins: [externalizeDepsPlugin({ exclude: ['@ui-inspector/protocol', 'livekit-server-sdk', 'jszip', 'dotenv'] })],
     resolve: {
       alias: { '@shared': r('src/types') },
     },

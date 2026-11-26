@@ -4188,6 +4188,15 @@ async function main(): Promise<void> {
   );
   check('擦拭裁边方向守卫：绝不能裁右边（交互会与手柄方向相反）', !/inset\(0\s+[1-9]/.test(wipeAt30));
 
+  const frames = { designX: 100, designWidth: 200, appX: 100, appWidth: 200 };
+  check('截图右移后裁剪边界仍对齐设计稿的擦拭线', wipeClipPath(0.5, { ...frames, appX: 150 }) === 'inset(0 0 0 25.000%)');
+  check('截图左移后裁剪边界仍对齐擦拭线', wipeClipPath(0.5, { ...frames, appX: 50 }) === 'inset(0 0 0 75.000%)');
+  check('截图完全位于分隔线一侧时允许完全显示或隐藏',
+    wipeClipPath(0.5, { ...frames, appX: 250 }) === 'inset(0 0 0 0.000%)' &&
+    wipeClipPath(0.5, { ...frames, appX: -50 }) === 'inset(0 0 0 100.000%)');
+  check('截图宽度不同时按实际宽度换算', wipeClipPath(0.5, { ...frames, appWidth: 400 }) === 'inset(0 0 0 25.000%)');
+
+
   // 换算必须跟着 zoom 走 —— 否则放大后分隔线与它应该对齐的帧边界会错开
   check(
     '擦拭换算：世界原点 100 / 宽 200，x = 200 → 0.5',
@@ -5469,7 +5478,7 @@ async function main(): Promise<void> {
   if (welcome.type === 'welcome') {
     check('协议版本回显一致', welcome.protocol === BRIDGE_PROTOCOL_VERSION);
     check('回传上传上限', welcome.maxUploadBytes === BRIDGE_MAX_UPLOAD_BYTES);
-    check('回传应用名', welcome.app === 'UI 验收投屏', welcome.app);
+    check('回传应用名', welcome.app === 'UI 验收助手', welcome.app);
   }
   // 前面的探测连接可能还处在关闭握手中，这里只要求「至少跟踪到一个活跃连接」
   check('状态里可见活跃客户端', bridge.status().clients >= 1, `实际 ${bridge.status().clients}`);

@@ -21,10 +21,11 @@ export interface LayerSelection {
 export type LayerSelectionMap = Readonly<Record<VerifySource, string | null>>;
 
 interface LayersPanelProps {
+  open: boolean;
   /**
    * 配对会话的键（见 hooks/useCanvasSession）：本面板的「怎么看这棵树」也按配对记住。
    *
-   * 面板本身有一份自己的展开 / 收起 / 看哪一侧的状态，而它随画布一起被卸载
+   * 面板保留树节点展开 / 收起及来源状态，而它随画布一起被卸载
    * （切 tab、切配对都会）。用户的原话是「画布中的操作不是临时的」——
    * 在一个几百节点的树上展开到要看的那个分支，本身就是那次核对的入口，
    * 重进就全折回去等于让人再找一遍。
@@ -154,8 +155,7 @@ const LayerRow = React.memo(function LayerRow({
     <div
       className={className}
       data-layer-key={key}
-      // 深层级缩进封顶，避免图标与名称被挤出侧栏；完整节点名仍可由原生提示查看。
-      style={{ paddingLeft: 8 + Math.min(depth, 8) * 11 }}
+      style={{ paddingLeft: 8 + depth * 11 }}
       title={`${node.label}\n${node.path}`}
       onClick={() => onPick(node)}
     >
@@ -163,6 +163,7 @@ const LayerRow = React.memo(function LayerRow({
         type="button"
         className={`layer-twist${hasChildren ? '' : ' leaf'}${open ? ' open' : ''}`}
         tabIndex={-1}
+        onPointerDown={(event) => { if (event.button === 0) { event.preventDefault(); if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur(); } }}
         aria-label={open ? '折叠' : '展开'}
         onClick={(event) => {
           // 折叠箭头只做折叠，不能顺带触发「选中 + 聚焦」
@@ -194,6 +195,7 @@ const LayerRow = React.memo(function LayerRow({
  */
 const LayersPanel: React.FC<LayersPanelProps> = ({
   scope,
+  open,
   designNodes,
   appNodes,
   selections,
@@ -206,13 +208,27 @@ const LayersPanel: React.FC<LayersPanelProps> = ({
     'layersCollapsed',
     NOTHING_COLLAPSED,
   );
-  const [open, setOpen] = useCanvasField(scope, 'layersOpen', true);
   /**
    * 搜索词**刻意不进会话**：它回答的是「我这一刻在找什么」，不是「我打算怎么看这一页」。
    * 把一次临时搜索跟着配对带到下次进来，只会让人先看到一份被筛过的列表。
    */
   const [query, setQuery] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.shiftKey || event.ctrlKey || event.metaKey || list.scrollWidth <= list.clientWidth) return;
+      const delta = event.deltaX || event.deltaY;
+      if (!delta) return;
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? list.clientWidth : 1;
+      list.scrollLeft += delta * unit;
+      event.preventDefault();
+    };
+    list.addEventListener('wheel', onWheel, { passive: false });
+    return () => list.removeEventListener('wheel', onWheel);
+  }, []);
 
   const nodes = source === 'design' ? designNodes : appNodes;
   const tree = useMemo(() => buildNodeTree(nodes), [nodes]);
@@ -297,20 +313,38 @@ const LayersPanel: React.FC<LayersPanelProps> = ({
     [collapsed, source, tree],
   );
 
-  // 选中变化后只滚动图层列表本身，并将目标行置于可视区域中部。
+  // 选中变化后只滚动图层列表本身，纵向居中并确保图层名称横向可见。
   // 不能用 scrollIntoView：它还会滚动外层页面 / 画布容器，搜索时容易把目标顶到列表边缘。
   // 依赖 collapsed：祖先展开会触发重渲染，首次找不到行时等下一次即可。
   useEffect(() => {
-    if (!focus || focus.source !== source) return;
+    if (!open || !focus || focus.source !== source) return;
     const key = rowKey(focus.source, focus.id);
     const list = listRef.current;
     const row = list?.querySelector<HTMLElement>(`[data-layer-key="${CSS.escape(key)}"]`);
     if (!list || !row) return;
 
-    const rowTop = row.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    const listRect = list.getBoundingClientRect();
+    const rowTop = row.getBoundingClientRect().top - listRect.top + list.scrollTop;
     const centeredTop = rowTop - (list.clientHeight - row.offsetHeight) / 2;
-    list.scrollTo({ top: Math.max(0, centeredTop), behavior: 'smooth' });
-  }, [collapsed, focus, source]);
+    let left = list.scrollLeft;
+    const name = row.querySelector<HTMLElement>('.layer-name');
+    if (name && list.clientWidth > 0) {
+      // 行背景覆盖整棵树的宽度，不能用行自身的边界判断文字是否可见。
+      const text = document.createRange();
+      text.selectNodeContents(name);
+      const textRect = text.getBoundingClientRect();
+      const visibleLeft = listRect.left + list.clientLeft;
+      const visibleRight = visibleLeft + list.clientWidth;
+      const margin = 8;
+      if (textRect.left < visibleLeft + margin || textRect.left > visibleRight - Math.min(80, list.clientWidth / 2) ||
+          (textRect.right > visibleRight - margin && textRect.width <= list.clientWidth - margin * 2)) {
+        // 优先显示名称开头，长名称也能看到有意义的内容；尽量保留前面的图标。
+        const leadingSpace = Math.max(margin, Math.min(38, list.clientWidth - textRect.width - margin));
+        left += textRect.left - visibleLeft - leadingSpace;
+      }
+    }
+    list.scrollTo({ top: Math.max(0, centeredTop), left: Math.max(0, left), behavior: 'smooth' });
+  }, [collapsed, focus, open, source]);
 
   /**
    * 搜索时**默认选中第一个命中**（并因此让画布聚焦到它、把折叠的祖先展开）。
@@ -332,23 +366,8 @@ const LayersPanel: React.FC<LayersPanelProps> = ({
   const active = selections[source];
 
   return (
-    <aside className={`layers-panel${open ? '' : ' collapsed'}`}>
-      <div className="layers-header">
-        {/* 收起态也保留标题（与展开态一样横排）：只剩一个箭头时，那条窄条看不出是「图层」。
-            收起时下面整块内容（来源切换 + 树）都不渲染，所以这条 header 就是全部。 */}
-        <span className="layers-title">图层</span>
-        <button
-          type="button"
-          className="layers-toggle"
-          title={open ? '收起图层列表' : '展开图层列表'}
-          onClick={() => setOpen((value) => !value)}
-        >
-          {open ? '«' : '»'}
-        </button>
-      </div>
-
-      {open && (
-        <>
+    <aside id="workspace-layers-panel" className={`layers-panel${open ? '' : ' collapsed'}`} aria-label="图层列表" aria-hidden={!open} {...(!open ? { inert: '' } : {})}>
+        <div className="layers-content" aria-hidden={!open} {...(!open ? { inert: '' } : {})}>
           {/* 搜索：按图层名**高亮**（不过滤）—— 过滤会把命中项从它所属的层级里抠出来，
               用户就不知道「这一层在谁下面」了，而层级正是这个面板存在的理由。 */}
           <div className="layers-search">
@@ -391,6 +410,7 @@ const LayersPanel: React.FC<LayersPanelProps> = ({
                 key={item}
                 type="button"
                 className={`layers-source${source === item ? ' active' : ''}`}
+                onPointerDown={(event) => { if (event.button === 0) { event.preventDefault(); if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur(); } }}
                 onClick={() => setSource(item)}
               >
                 {item === 'design' ? '设计稿' : '截图'}
@@ -402,6 +422,7 @@ const LayersPanel: React.FC<LayersPanelProps> = ({
           </div>
 
           <div className="layers-tree" ref={listRef}>
+            <div className="layers-tree-content">
             {rows.length === 0 ? (
               <div className="layers-empty">这一侧没有节点数据</div>
             ) : (
@@ -419,9 +440,9 @@ const LayersPanel: React.FC<LayersPanelProps> = ({
                 />
               ))
             )}
+            </div>
           </div>
-        </>
-      )}
+        </div>
     </aside>
   );
 };

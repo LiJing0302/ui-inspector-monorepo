@@ -500,7 +500,8 @@ export class AcceptanceReceiver {
       const auth = this.authorize(request);
       writeJson(response, 200, {
         ok: true,
-        name: 'UI 验收投屏',
+        name: 'UI 验收助手',
+        capabilities: { protocols: ['ui-acceptance-sdk-v2'], requiresAppIdentity: true },
         port: this.port,
         armed: this.currentArm() !== null,
         /** 这次是靠密钥进来的（token），还是因为来源在局域网里（lan）。排查「配上了吗」用得上。 */

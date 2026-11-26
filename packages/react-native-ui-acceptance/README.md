@@ -15,6 +15,48 @@ cd ios && pod install
 
 The package supports React Native `0.81.x` and requires a native rebuild after installation.
 
+## 简化接入：普通 React Native App
+
+SDK 客户端默认在开发环境启用。初始化一次应用名称，系统自动识别 Android / iOS，应用形态固定为 App。
+
+```tsx
+// App.tsx
+import React from 'react';
+import { AcceptanceDevTools, createAcceptanceClient } from 'react-native-ui-acceptance';
+
+// 请在组件外创建，避免每次渲染都丢失连接配置。
+const acceptance = createAcceptanceClient({ appName: '海尔商城' });
+
+export default function App() {
+  return <>
+    <YourApp />
+    <AcceptanceDevTools client={acceptance} />
+  </>;
+}
+```
+
+安装后需重新构建原生 App；无线连接通过 HTTP 访问 Mac，宿主的开发构建需允许本地网络和对应的明文流量。
+
+在 Mac 打开需求后，手机上点击「验收上传」。点击后直接上传：Android 会先检查 USB，连接失败后使用已保存的无线地址；iOS 使用无线地址。没有可用的 USB 连接且未配置无线地址时，会弹窗提示填写；点击悬浮的「设置」按钮可修改地址；设置和验收上传按钮可一起拖动，位置限制在安全区域内。只有在采集之前才能切换连接，上传已经发出后不会自动重试，避免重复创建截图。无线地址可以填 Mac 工作台显示的 IP（也支持完整连接串）。
+
+默认调试组件使用平台本地偏好设置保存无密钥的无线地址，重启 App 后自动恢复；如果原生模块未更新，则仅在本次会话中保留。带 token 的连接串只保存在当前会话，不会写入普通偏好设置。宿主也可注入自己的存储适配器；如需持久保存 token，请使用安全存储：
+
+```tsx
+// AsyncStorage 仅为示例，需由宿主自行安装和配置。
+import AsyncStorage from '@react-native-async-storage/async-storage';
+const addressStorage = {
+  get: () => AsyncStorage.getItem('acceptance.macAddress'),
+  set: (value: string) => AsyncStorage.setItem('acceptance.macAddress', value),
+};
+// <AcceptanceDevTools client={acceptance} addressStorage={addressStorage} />
+```
+
+已有调试菜单的 App 可以不挂组件，直接调用 `await acceptance.upload()`。若宿主自己的菜单覆盖页面，应使用 `beforeCapture` 隐藏并等待 UI 重绘，再用 `afterCapture` 恢复。组件内置入口会在采集前隐藏自己，并在失败或成功后恢复；实际效果仍需在目标设备验证。`AcceptanceError.code` 提供稳定错误类型，`client.subscribe` 可观察连接、采集和上传状态。
+
+客户端和组件默认在 release 环境禁用；验收包可在创建客户端时显式设置 `allowInRelease: true`，并在应用中挂载 `AcceptanceDevTools`。请通过宿主的环境配置限制启用范围。为保持兼容，旧的 `UiAcceptanceModule` 底层 API 不受此限制。若要保证生产包不包含调试原生能力，宿主还需要通过构建配置排除该模块，不应只依赖隐藏按钮。SDK 暴露的源码定位能力是可选功能，不影响截图上传。
+
+Mac 和 SDK 通过 ping 广播支持的上传协议；旧 Mac 未返回能力时客户端仍使用 v2。Mac 端要求上传包含应用名称和应用形态，因此早期未携带这些字段的 SDK 需要升级，并重新采集缺少应用信息的截图。未来不兼容的协议改动需新增协议版本，不能静默改变 v2 的语义。
+
 ## API
 
 Manual design acceptance uses the platform convention: design value × native page logical width ÷
@@ -46,24 +88,9 @@ the design would come out 3× small, on **every** page. `capture()` stays in log
 `UiAcceptanceBoundsOverlay` reads out `pt` on iOS and `px` on Android, and those numbers are meant
 to match the design file.
 
-### What this package ships — and what it deliberately does not
+### Low-level APIs
 
-Two things are public API here:
-
-1. **Capabilities** — `UiAcceptanceModule` (capture / upload / record) plus the pure helpers around
-   it: `parseAcceptanceTarget`, `discoverUsbAcceptanceReceiver`, `createAcceptanceCaptureId`,
-   `buildAcceptanceConnectionString`, `DEFAULT_ACCEPTANCE_RECEIVER_PORT`.
-2. **Acceptance overlay drawing** — `UiAcceptanceBoundsOverlay` together with
-   `useUiAcceptanceSelection` and the geometry helpers in `geometry`.
-
-**Product UI is not part of it.** A toolbar (which buttons, what colour, which corner, how it shares
-the screen with your own debug entries) and a "no cable found" dialog are the app's decisions, so
-they live in the app. Earlier versions exported `UiAcceptanceFloatingButton` and
-`UiAcceptanceLanDialog`; both moved out on 2026-09-24 (in MallApp they live in
-`src/components/uiAcceptance/`). The upside beyond ownership: a UI component inside a published
-package turns every styling tweak into "repack → bump the dependency → reinstall", while it needs no
-native support at all.
-
+`UiAcceptanceModule` and overlay geometry remain available for existing integrations and advanced use. The optional `AcceptanceDevTools` is independent of the native overlay and can be omitted when the host already has a debug menu.
 
 `includeText` is disabled by default. Enable it only for local debugging because captured
 text may contain user input. Node identifiers are temporary and must not be persisted.
@@ -142,7 +169,7 @@ reject immediately on iOS with `IOS_USB_UPLOAD_UNSUPPORTED` (exported, so a tool
 it without catching an error); nothing is probed, so the user is not made to wait 4 s for a tunnel
 that cannot exist.
 
-The Mac app ("UI 验收投屏") runs an always-on receiver. For the recommended USB workflow, connect an
+The Mac app ("UI 验收助手") runs an always-on receiver. For the recommended USB workflow, connect an
 Android device with a data cable and allow USB debugging — that is the whole setup. The Mac keeps the
 `adb reverse` tunnel alive by itself while the verify page has a requirement open, so the App can
 upload directly from localhost without pasting a `smacceptance://` connection string and without
@@ -152,7 +179,7 @@ anyone pressing a button on the Mac.
 import { UiAcceptanceModule } from 'react-native-ui-acceptance';
 
 // Development-only: the Mac keeps adb reverse alive while a requirement is open.
-await UiAcceptanceModule.uploadBundleViaUsb();
+await UiAcceptanceModule.uploadBundleViaUsb({ appName: '海尔商城', appCarrier: 'app' });
 ```
 
 The SDK calls `http://127.0.0.1:23458` on the device. The Mac maps that port to its local receiver
@@ -187,12 +214,11 @@ const receiver = parseAcceptanceTarget(storedAddress);
 const { armed } = await UiAcceptanceModule.ping(receiver);
 
 // Node tree + screenshot, captured from the same frame, in one request.
-const result = await UiAcceptanceModule.uploadBundle(receiver);
+const result = await UiAcceptanceModule.uploadBundle(receiver, { appName: '海尔商城', appCarrier: 'app' });
 // { accepted, captureId, nodeCount, screenshotBytes, serverTimestamp }
 ```
 
-Persisting that address is the host's job — the SDK has no storage dependency of its own. Store what
-the user typed, pre-fill it next launch, and the dialog becomes a one-time step.
+The optional `AcceptanceDevTools` persists a token-free address using native preferences. Integrations using the lower-level API manage address persistence themselves.
 
 Where the token-free exemption stops (worth knowing before you rely on it):
 
@@ -435,3 +461,17 @@ the real headers in would drag half of React Native along with them). It therefo
 file** — syntax, ARC, signatures, format strings, protocol conformance, Foundation/UIKit misuse —
 but not the correctness of RN macro usage. That part still needs the host build. `check` does not
 include `check:ios`, so a machine without Xcode can still run it.
+
+### Identify the application in acceptance captures
+
+Pass the application name and carrier when uploading a capture. The device OS is detected from the native snapshot.
+
+```ts
+await UiAcceptanceModule.uploadBundle(receiver, {
+  appName: '海尔商城',
+  appCarrier: 'app', // low-level API retained for backward compatibility
+});
+// USB on Android: uploadBundleViaUsb({ appName: '海尔商城', appCarrier: 'app' })
+```
+
+Both values are required for uploads. Older captures missing identity must be completed on their screenshot cards before pairing or recording new issues.

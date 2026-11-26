@@ -267,6 +267,8 @@ export interface SdkNodeTextStyle {
 }
 
 export interface SdkSnapshotPayload {
+  appName?: string;
+  appCarrier?: 'app' | 'miniprogram' | 'h5';
   acceptanceContext?: AcceptanceContext;
   /**
    * 采集端平台。两端都写 `react-native-ui-acceptance` 作为 source，
@@ -765,6 +767,8 @@ export function validateSdkSnapshotEnvelope(value: unknown): AcceptanceSnapshotE
       `SDK 节点平台不在支持范围内：${String(snapshot?.platform)}（只接受 android / ios）`,
     );
   }
+  if (typeof snapshot.appName !== 'string' || !snapshot.appName.trim() || snapshot.appName.trim().length > 100) throw new Error('截图上传缺少有效的应用名称，请更新采集端配置');
+  if (!snapshot.appCarrier || !['app', 'miniprogram', 'h5'].includes(snapshot.appCarrier)) throw new Error('截图上传缺少有效的应用形态，请更新采集端配置');
   if (snapshot.source !== 'react-native-ui-acceptance') {
     throw new Error(
       `SDK 节点来源必须是 react-native-ui-acceptance，收到：${String(snapshot.source)}`,

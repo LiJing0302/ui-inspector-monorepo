@@ -6,7 +6,75 @@ import { normalizeSdkSnapshot, validateSdkSnapshotEnvelope } from '../src/types/
 import { toRenderNode } from '../src/types/verify';
 import { stackOf } from '../src/renderer/src/lib/stack';
 import { buildInspectionFields, inspectApp, inspectDesign, inspectionEvidence, inspectionKey, resolveProperties } from '../src/renderer/src/lib/elementInspection';
-import { DEFAULT_NODE_OVERLAY_CAMERA, nodeOverlayLayout, nodeOverlayView, zoomNodeOverlay } from '../src/renderer/src/lib/nodeOverlay';
+import { appendColorPin, canvasAnnotationPoint, colorSamplePosition, normalizeColorPins } from '../src/renderer/src/lib/annotation';
+import { mapFeishuIssueFields, prepareFeishuLink, type PendingFeishuTable } from '../src/renderer/src/lib/feishuLink';
+import { wipeRatioFromX } from '../src/renderer/src/lib/compare';
+import { DEFAULT_NODE_OVERLAY_CAMERA, nodeOverlayLayout, nodeOverlayView, pointInNodeOverlayScreenshot, zoomNodeOverlay } from '../src/renderer/src/lib/nodeOverlay';
+
+test('Feishu link creates one table and retries field initialization on the same table', async () => {
+  const fieldNames: Array<[string, number]> = [
+    ['问题 ID', 1], ['问题描述', 1], ['问题等级', 1], ['创建时间', 5], ['问题图片', 17],
+    ['应用名称', 1], ['系统平台', 1], ['应用形态', 1], ['问题状态', 1],
+  ];
+  const fields = fieldNames.map(([name, type], index) => ({ id: String(index), name, type, isPrimary: index === 0 }));
+  let creates = 0;
+  let ensureCalls = 0;
+  let pending: PendingFeishuTable | undefined;
+  const api = {
+    resolveFeishuLink: async () => ({ appToken: 'base1' }),
+    createFeishuTable: async ({ name }: { appToken: string; name: string }) => { creates++; return { id: 'table2', name }; },
+    ensureFeishuFields: async ({ tableId }: { appToken: string; tableId: string }) => {
+      assert.equal(tableId, 'table2');
+      if (++ensureCalls === 1) throw new Error('temporary failure');
+      return fields;
+    },
+  };
+  const options = { url: 'https://example.feishu.cn/wiki/node?table=old&view=old', requirementName: '需求', api,
+    onCreated: (table: PendingFeishuTable) => { pending = table; } };
+  await assert.rejects(prepareFeishuLink({ ...options, pending }), /已创建.*继续使用此表/);
+  const link = await prepareFeishuLink({ ...options, pending });
+  assert.equal(creates, 1);
+  assert.equal(link.tableId, 'table2');
+  assert.equal(link.tableName, '需求 - 验收问题');
+  assert.equal(link.fields.issueId, '问题 ID');
+  assert.equal(link.fields.appCarrier, '应用形态');
+  assert.equal(mapFeishuIssueFields(fields.map(field => field.name === '应用形态' ? { ...field, name: '应用载体' } : field)).appCarrier, '应用载体');
+  assert.equal(new URL(link.url).searchParams.get('table'), 'table2');
+  assert.equal(new URL(link.url).searchParams.has('view'), false);
+  assert.throws(() => mapFeishuIssueFields(fields.filter(field => field.name !== '问题图片')), /缺少问题图片字段/);
+});
+
+test('canvas annotations use unrestricted world coordinates and follow pan and zoom', () => {
+  const translation = { x: 120, y: -35 };
+  const zoom = 2;
+  const start = canvasAnnotationPoint({ x: 20, y: 45 }, translation, zoom);
+  const end = canvasAnnotationPoint({ x: 720, y: 445 }, translation, zoom);
+  assert.deepEqual(start, { x: -50, y: 40 });
+  assert.deepEqual(end, { x: 300, y: 240 });
+  const newTranslation = { x: -40, y: 75 };
+  const newZoom = 1.5;
+  const projected = { x: newTranslation.x + start.x * newZoom, y: newTranslation.y + start.y * newZoom };
+  assert.deepEqual(canvasAnnotationPoint(projected, newTranslation, newZoom), start);
+});
+
+test('color pins can be added and removed independently, including a previous single-pin session', () => {
+  const first = { source: 'design' as const, color: '#112233', point: { x: 10, y: 20 } };
+  const second = { source: 'app' as const, color: '#abcdef', point: { x: 30, y: 40 } };
+  const pins = appendColorPin(appendColorPin(null, first), second);
+  assert.equal(pins.length, 2);
+  assert.notEqual(pins[0].id, pins[1].id);
+  assert.deepEqual(pins.filter(pin => pin.id !== pins[0].id), [pins[1]]);
+  assert.deepEqual(normalizeColorPins(first), [{ ...first, id: 'legacy' }]);
+  assert.equal(appendColorPin(first, second).length, 2);
+});
+
+test('pinned color follows its frame when the viewport pans and zooms', () => {
+  const point = { x: 25, y: 40 };
+  const viewport = { left: 10, top: 20 };
+  assert.deepEqual(colorSamplePosition(point, { left: 110, top: 220, width: 200 }, viewport, 100), { x: 150, y: 280 });
+  assert.deepEqual(colorSamplePosition(point, { left: 80, top: 160, width: 300 }, viewport, 100), { x: 145, y: 260 });
+  assert.equal(colorSamplePosition(point, { left: 0, top: 0, width: 0 }, viewport, 100), null);
+});
 
 test('node overlay viewport fits different aspect ratios without stretching either layer', () => {
   const bounds = { x: -12, y: -12, width: 124, height: 68 };
@@ -51,6 +119,26 @@ test('node overlay aligns origins using page width ratio and preserves size diff
   assert.ok(layout.view.width > layout.appBounds.width);
   assert.ok(layout.view.height > layout.appBounds.height);
   assert.equal(JSON.stringify([design, app]), before);
+});
+
+test('node overlay drag hit area follows the entire shifted screenshot, not the selected node', () => {
+  const source = { width: 360, height: 800, rect: { x: 100, y: 200, width: 40, height: 30 } };
+  const layout = nodeOverlayLayout(source, source)!;
+  const offset = { x: 10, y: -5 };
+  assert.equal(pointInNodeOverlayScreenshot({ x: 70, y: 40 }, layout.appImage, offset), true);
+  assert.equal(pointInNodeOverlayScreenshot({ x: -91, y: 0 }, layout.appImage, offset), false);
+  assert.equal(pointInNodeOverlayScreenshot({ x: -89, y: 0 }, layout.appImage, offset), true);
+  assert.equal(pointInNodeOverlayScreenshot({ x: 271, y: 0 }, layout.appImage, offset), false);
+  assert.equal(pointInNodeOverlayScreenshot({ x: 0, y: -206 }, layout.appImage, offset), false);
+});
+
+test('node overlay wipe uses the node preview region and clamps pointer positions', () => {
+  const source = { width: 360, height: 800, rect: { x: 100, y: 200, width: 40, height: 30 } };
+  const view = nodeOverlayLayout(source, source)!.view;
+  const ratioAt = (x: number) => wipeRatioFromX({ localX: x, frameWorldX: view.x, frameWorldWidth: view.width, zoom: 1 });
+  assert.equal(ratioAt(view.x + view.width * 0.5), 0.5);
+  assert.equal(ratioAt(view.x - 100), 0.02);
+  assert.equal(ratioAt(view.x + view.width + 100), 0.98);
 });
 
 test('node overlay rejects invalid geometry and supports partially off-page nodes without rounding', () => {
@@ -951,14 +1039,16 @@ test('SDK metadata survives normalization and JSON roundtrip; raw native rectang
 });
 test('invalid contexts, platforms, density and node rules are rejected at the upload boundary', () => {
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64');
-  const envelope: any = { protocol: 'ui-acceptance-sdk-v2', captureId: 'manual-test', sdkVersion: 'test', snapshot,
+  const envelope: any = { protocol: 'ui-acceptance-sdk-v2', captureId: 'manual-test', sdkVersion: 'test', snapshot: { ...snapshot, appName: '测试应用', appCarrier: 'app' },
     screenshot: { mimeType: 'image/png', width: 1080, height: 2400, base64: png } };
   assert.doesNotThrow(() => validateSdkSnapshotEnvelope(envelope));
+  assert.throws(() => validateSdkSnapshotEnvelope({ ...envelope, snapshot: { ...envelope.snapshot, appName: ' ' } }), /应用名称/);
+  assert.throws(() => validateSdkSnapshotEnvelope({ ...envelope, snapshot: { ...envelope.snapshot, appCarrier: undefined } }), /应用形态/);
   for (const invalid of [{ ...context, version: 2 }, { ...context, pixelRatio: 0 }, { ...context, viewport: { width: NaN, height: 800 } },
     { ...context, design: { ...context.design, unitsPerPoint: 0 } }, { ...context, design: { ...context.design, rules: { width: { scale: 'auto', rounding: 'none' } } } }]) {
     assert.throws(() => validateAcceptanceContext(invalid));
   }
-  assert.throws(() => validateSdkSnapshotEnvelope({ ...envelope, snapshot: { ...snapshot, acceptanceContext: { ...context, logicalUnit: 'pt' } } }));
-  assert.throws(() => validateSdkSnapshotEnvelope({ ...envelope, snapshot: { ...snapshot, densityDpi: 400 } }));
-  assert.throws(() => validateSdkSnapshotEnvelope({ ...envelope, snapshot: { ...snapshot, nodes: [{ ...node, acceptanceRules: { invalid: {} } }] } }));
+  assert.throws(() => validateSdkSnapshotEnvelope({ ...envelope, snapshot: { ...envelope.snapshot, acceptanceContext: { ...context, logicalUnit: 'pt' } } }));
+  assert.throws(() => validateSdkSnapshotEnvelope({ ...envelope, snapshot: { ...envelope.snapshot, densityDpi: 400 } }));
+  assert.throws(() => validateSdkSnapshotEnvelope({ ...envelope, snapshot: { ...envelope.snapshot, nodes: [{ ...node, acceptanceRules: { invalid: {} } }] } }));
 });

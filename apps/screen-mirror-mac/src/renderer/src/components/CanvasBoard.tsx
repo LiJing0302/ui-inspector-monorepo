@@ -5,6 +5,7 @@ import {
   toRenderNode,
   widthAlignScale,
   type RenderNode,
+  type Issue,
   type VerifySource,
 } from '@shared/verify';
 import {
@@ -46,14 +47,18 @@ import type {
 type SamaReport = AcceptanceReport;
 import {
   annotationSeq,
+  DEFAULT_ANNOTATION_COLOR,
+  normalizeColorPins,
+  type StoredColorPins,
   type AnnotationTool,
   type ColorSample,
   type RasterAnnotation,
+  type AnnotationSource,
 } from '../lib/annotation';
 import LayersPanel, { type LayerSelection, type LayerSelectionMap } from './LayersPanel';
 import NodeCanvas from './NodeCanvas';
 import NodeInfoPanel, { type SelectedNode } from './NodeInfoPanel';
-import VerifyToolbar from './VerifyToolbar';
+import VerifyToolbar, { AnnotationToolbar } from './VerifyToolbar';
 import {
   canvasScopeOf,
   readCanvasField,
@@ -173,7 +178,10 @@ interface HoverHit {
 }
 
 interface CanvasBoardProps {
+  layersOpen: boolean;
+  panelContainer?: HTMLElement | null;
   pair: VerifyPairView;
+  issues: Issue[];
   /** 工作区共用的顶部工具层；未提供时保留组件内渲染。 */
   toolbarContainer?: HTMLElement | null;
   /**
@@ -228,7 +236,7 @@ const EMPTY_PENDING: string[] = [];
 
 const EMPTY_ANNOTATIONS: RasterAnnotation[] = [];
 
-const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChanged, toolbarContainer }) => {
+const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, issues, signature, onIssuesChanged, toolbarContainer, layersOpen, panelContainer }) => {
   /**
    * 配对会话的键：**配对 id + 两侧素材的内容指纹**（见 hooks/useCanvasSession）。
    *
@@ -438,6 +446,11 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
    * 「页面匹配」核一眼素材、回来发现待配对组清空了，等于这一轮白点。
    */
   const [annotating, setAnnotating] = useCanvasField(scope, 'annotating', false);
+  // 旧入口暂时隐藏时，恢复会话不能停留在无法访问的页面或标注模式。
+  useEffect(() => {
+    if (sideTab !== 'node') setSideTab('node');
+    if (annotating) setAnnotating(false);
+  }, [sideTab, setSideTab, annotating, setAnnotating]);
   const [pending, setPending] = useCanvasField<string[]>(scope, 'pending', EMPTY_PENDING);
   const [groundTruth, setGroundTruth] = useState<GroundTruth | null>(null);
   const [gtBusy, setGtBusy] = useState(false);
@@ -450,16 +463,20 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
    * 放在 VerifyToolbar 里时，「叠图验收」只能点亮自己那一格，画布无从得知。
    */
   const [activeTool, setActiveTool] = useCanvasField(scope, 'activeTool', 'full');
+  const [annotationColor, setAnnotationColor] = useCanvasField(scope, 'annotationColor', DEFAULT_ANNOTATION_COLOR);
   const [annotations, setAnnotations] = useCanvasField<RasterAnnotation[]>(
     scope,
     'annotations',
     EMPTY_ANNOTATIONS,
   );
-  const [colorSample, setColorSample] = useCanvasField<ColorSample | null>(
-    scope,
-    'colorSample',
-    null,
+  const [storedColorPins, setStoredColorPins] = useCanvasField<StoredColorPins>(scope, 'colorSample', null);
+  const colorPins = useMemo(() => normalizeColorPins(storedColorPins), [storedColorPins]);
+  const [markHistory, setMarkHistory] = useCanvasField<{ kind: 'annotation' | 'color'; id: string }[]>(
+    scope, 'markHistory',
+    [...annotations.map(item => ({ kind: 'annotation' as const, id: item.id })),
+      ...colorPins.map(item => ({ kind: 'color' as const, id: item.id }))],
   );
+  const colorPinIdRef = useRef(colorPins.reduce((max, pin) => Math.max(max, Number(/^pin-(\d+)$/.exec(pin.id)?.[1] ?? 0)), 0));
   /**
    * 画布标注的序号计数器。
    *
@@ -498,25 +515,30 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
   const handleActiveToolChange = useCallback((tool: string): void => {
     setActiveTool(tool);
     if (tool === 'overlay') setHovered(null);
-    if (tool !== 'picker') setColorSample(null);
   }, []);
 
   const handleCreateAnnotation = useCallback(
     (
       kind: Exclude<AnnotationTool, 'picker'>,
-      source: VerifySource,
+      source: AnnotationSource,
       start: { x: number; y: number },
       end: { x: number; y: number },
+      color: string,
+      text?: string,
     ): void => {
       annotationIdRef.current += 1;
+      const id = `annotation-${annotationIdRef.current}`;
+      setMarkHistory(current => [...current, { kind: 'annotation', id }]);
       setAnnotations((current) => [
         ...current,
         {
-          id: `annotation-${annotationIdRef.current}`,
+          id,
           kind,
           source,
           start,
           end,
+          color,
+          text,
         },
       ]);
     },
@@ -524,36 +546,51 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
   );
 
   const handlePickColor = useCallback((sample: ColorSample): void => {
-    setColorSample(sample);
+    const id = `pin-${++colorPinIdRef.current}`;
+    setStoredColorPins(current => [...normalizeColorPins(current), { ...sample, id }]);
+    setMarkHistory(current => [...current, { kind: 'color', id }]);
+  }, []);
+
+  const handleRemoveColorPin = useCallback((id: string): void => {
+    setStoredColorPins(current => normalizeColorPins(current).filter(pin => pin.id !== id));
+    setMarkHistory(current => current.filter(item => item.kind !== 'color' || item.id !== id));
   }, []);
 
   const handleUndoAnnotation = useCallback((): void => {
-    setAnnotations((current) => current.slice(0, -1));
-  }, []);
+    const last = markHistory[markHistory.length - 1];
+    if (!last) return;
+    if (last.kind === 'color') {
+      setStoredColorPins(current => normalizeColorPins(current).filter(pin => pin.id !== last.id));
+    } else {
+      setAnnotations(current => current.filter(item => item.id !== last.id));
+    }
+    setMarkHistory(current => current.slice(0, -1));
+  }, [markHistory]);
 
   const handleClearAnnotations = useCallback((): void => {
     setAnnotations([]);
-    setColorSample(null);
+    setStoredColorPins([]);
+    setMarkHistory([]);
   }, []);
 
-  const annotationActive = activeTool === 'picker' || activeTool === 'rect' || activeTool === 'arrow';
-  const annotationToolLabel =
-    activeTool === 'picker' ? '取色中' : activeTool === 'rect' ? '画框中' : activeTool === 'arrow' ? '箭头中' : '标注';
+  const annotationActive = activeTool === 'picker' || activeTool === 'rect' || activeTool === 'arrow' || activeTool === 'text';
 
   useEffect(() => {
-    if (!['picker', 'rect', 'arrow'].includes(activeTool)) return;
+    if (!annotationActive) return;
     const handleAnnotationKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]') ||
+          document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
       if (event.key === 'Escape') {
         setActiveTool('full');
-        setColorSample(null);
-      } else if ((event.key === 'Backspace' || event.key === 'Delete') && annotations.length > 0) {
+      } else if ((event.key === 'Backspace' || event.key === 'Delete') && markHistory.length > 0) {
         event.preventDefault();
-        setAnnotations((current) => current.slice(0, -1));
+        handleUndoAnnotation();
       }
     };
     window.addEventListener('keydown', handleAnnotationKeyDown);
     return () => window.removeEventListener('keydown', handleAnnotationKeyDown);
-  }, [activeTool, annotations.length]);
+  }, [annotationActive, markHistory.length, handleUndoAnnotation]);
 
   /** 叠图模式的取值本身就是「要画成什么样」，所以这里一并收敛掉非法值 */
   const handleOverlayOpacityChange = useCallback((value: number): void => {
@@ -1979,21 +2016,19 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
       <section className="canvas-area">
         {toolbarContainer ? createPortal(toolbar, toolbarContainer) : toolbar}
 
-        {/*
-          画布区：图层**悬浮**在画布之上，而不是并排占一格。
-          `.canvas-stack` 只提供定位上下文（它是工具条下面那一层，所以悬浮层不会盖住
-          工具条左边的按钮）。图层脱离 flex 流之后，展开 / 收起都不再改变画布宽度 ——
-          画布不会跟着抖，缩放锚点与居中算法也不用再去扣「左侧被占了多少」。
-        */}
         <div className={`canvas-stack${annotationActive ? ' annotation-mode' : ''}`}>
-          <LayersPanel
-            scope={scope}
-            designNodes={canvasDesignNodes}
-            appNodes={canvasAppNodes}
-            selections={layerSelections}
-            focus={layerFocus}
-            onPick={handleFocus}
-          />
+          {panelContainer && createPortal(
+            <LayersPanel
+              open={layersOpen}
+              scope={scope}
+              designNodes={canvasDesignNodes}
+              appNodes={canvasAppNodes}
+              selections={layerSelections}
+              focus={layerFocus}
+              onPick={handleFocus}
+            />,
+            panelContainer,
+          )}
 
           {/*
             标注操作条：**悬浮在画布底部**，而不是塞进右栏。
@@ -2112,61 +2147,16 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
             </div>
           )}
 
-          {(annotationActive || annotations.length > 0 || colorSample) && (
-            <div className="annotation-tray" role="status">
-              <div className="annotation-tray-main">
-                <span className="annotation-tray-mark" aria-hidden="true">
-                  {activeTool === 'picker' ? '◆' : activeTool === 'arrow' ? '↗' : '▭'}
-                </span>
-                <div className="annotation-tray-copy">
-                  <strong>{annotationToolLabel}</strong>
-                  <span>
-                    {activeTool === 'picker'
-                      ? '点击设计稿或截图读取像素颜色'
-                      : activeTool === 'rect'
-                        ? '拖拽创建矩形，可连续标注'
-                        : activeTool === 'arrow'
-                          ? '拖拽创建箭头，可连续标注'
-                          : `${annotations.length} 个画布标注`}
-                  </span>
-                </div>
-                {colorSample && (
-                  <span className="annotation-color-chip" title={`${colorSample.color} · ${colorSample.source === 'design' ? '设计稿' : '截图'}`}>
-                    <i style={{ background: colorSample.color }} />
-                    <code>{colorSample.color}</code>
-                  </span>
-                )}
-              </div>
-              <div className="annotation-tray-actions">
-                <span className="annotation-count">{annotations.length} 个标注</span>
-                <button
-                  type="button"
-                  className="annotation-tray-btn"
-                  disabled={annotations.length === 0}
-                  onClick={handleUndoAnnotation}
-                  title="撤销最后一个标注"
-                >
-                  撤销
-                </button>
-                <button
-                  type="button"
-                  className="annotation-tray-btn"
-                  disabled={annotations.length === 0 && !colorSample}
-                  onClick={handleClearAnnotations}
-                >
-                  清空
-                </button>
-                {annotationActive && (
-                  <button
-                    type="button"
-                    className="annotation-tray-btn primary"
-                    onClick={() => handleActiveToolChange('full')}
-                  >
-                    完成
-                  </button>
-                )}
-              </div>
-            </div>
+          {!overlayOn && (
+            <AnnotationToolbar
+              activeTool={activeTool}
+              onActiveToolChange={handleActiveToolChange}
+              color={annotationColor}
+              onColorChange={setAnnotationColor}
+              canUndo={markHistory.length > 0}
+              onUndo={handleUndoAnnotation}
+              onClear={handleClearAnnotations}
+            />
           )}
 
           <CanvasViewport
@@ -2190,7 +2180,10 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
             annotationTool={annotationActive ? (activeTool as AnnotationTool) : null}
             annotations={annotations}
             onCreateAnnotation={handleCreateAnnotation}
+            annotationColor={annotationColor}
             onPickColor={handlePickColor}
+            pinnedColors={colorPins}
+            onClearPinnedColor={handleRemoveColorPin}
             overlay={
               overlayOn
                 ? {
@@ -2251,15 +2244,7 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
         <CanvasHintBar mode={overlayOn ? 'overlay' : annotating ? 'annotate' : 'browse'} />
       </section>
 
-      {/*
-        右栏：**一个外壳 + 两个 tab**，而不是并排两块面板。
-        外壳（宽 / 边框 / 头部）属于「栏」，不属于某个 tab —— 这里统一持有，
-        NodeInfoPanel 与 AcceptancePanel 都只画内容区。
-
-        tab 上的小圆点：验收**跑过之后**才出现，颜色即结论（红=不通过 / 橙=待复核 /
-        绿=通过）。用户切回「节点信息」看字段时，仍需要一眼知道「这页还有几条没过」，
-        否则只能靠记忆 —— 而记忆在多页面比对里是最先失效的东西。
-      */}
+      {/* 右栏暂时保留节点信息，AI 验收入口待实现。 */}
       <aside className={`info-panel${!overlayOn && sideTab === 'node' && (comparison || spacingActive) ? ' compare-mode' : ''}`}>
         <div className="info-header">
           <div className="panel-tabs">
@@ -2280,34 +2265,11 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
                 </span>
               ))}
             </button>
-            <button
-              type="button"
-              className={`panel-tab${sideTab === 'acceptance' ? ' active' : ''}`}
-              onClick={() => setSideTab('acceptance')}
-            >
-              验收结果
-              {result && (
-                <span className={`tab-dot ${result.verdict}`}>
-                  {result.verdict === 'pass'
-                    ? '✓'
-                    : result.issues.length > 0
-                      ? String(result.issues.length)
-                      : result.verdict === 'review'
-                        ? '?'
-                        : '!'}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`panel-tab${sideTab === 'calibrate' ? ' active' : ''}`}
-              onClick={() => setSideTab('calibrate')}
-            >
-              标注
-              {annotationDigest.total > 0 && (
-                <span className="tab-dot calibrate">{annotationDigest.total}</span>
-              )}
-            </button>
+            <span className="panel-tab-pending" title="实现中">
+              <button type="button" className="panel-tab" disabled aria-label="AI 验收，实现中">
+                AI 验收
+              </button>
+            </span>
           </div>
           {!overlayOn && sideTab === 'node' && selected && (
             /* 清的是**主动侧**（面板正在显示的那一侧）——两侧独立之后，「全部清掉」
@@ -2388,12 +2350,11 @@ const CanvasBoard: React.FC<CanvasBoardProps> = ({ pair, signature, onIssuesChan
           previewImages={mode === 'full' ? { design: pair.design, app: pair.app } : undefined}
           appAlign={appAlign}
           spacingFields={spacingFields}
-          spacingSamples={spacingSamples}
           spacingActive={spacingActive}
           requirementId={pair.meta.requirementId}
           pairId={pair.meta.id}
-          designNodeId={selectedDesignNode?.id ?? null}
-          appNodeId={selectedAppNode?.nodeId ?? null}
+          appIdentity={pair.appIdentity}
+          issues={issues}
           onIssueSaved={onIssuesChanged}
           onCaptureCanvas={() => viewportRef.current?.capture() ?? Promise.reject(new Error('画布尚未就绪'))}
           inspectionGroups={inspectionGroups}

@@ -1,6 +1,6 @@
 {
   "name": "react-native-ui-acceptance",
-  "version": "0.1.18",
+  "version": "0.1.26",
   "description": "React Native native view-tree inspection and layout acceptance tools",
   "main": "src/index.ts",
   "react-native": "src/index.ts",
@@ -16,14 +16,15 @@
     "README.md"
   ],
   "scripts": {
-    "prepack": "node scripts/sync-protocol.mjs",
-    "type-check": "node scripts/sync-protocol.mjs --check && tsc --noEmit --skipLibCheck",
+    "prepack": "node scripts/sync-protocol.mjs && node scripts/sync-version.mjs",
+    "type-check": "node scripts/sync-protocol.mjs --check && node scripts/sync-version.mjs --check && tsc --noEmit --skipLibCheck",
     "compile-check": "bash scripts/compile-check.sh",
     "test": "bash scripts/test-collect-policy.sh",
     "test:policy": "bash scripts/test-collect-policy.sh",
     "check": "npm run compile-check && npm run test",
     "check:ios": "bash scripts/ios-compile-check.sh",
-    "type-check:tests": "node scripts/sync-protocol.mjs --check && tsc --noEmit --skipLibCheck -p tsconfig.test.json"
+    "type-check:tests": "node scripts/sync-protocol.mjs --check && node scripts/sync-version.mjs --check && tsc --noEmit --skipLibCheck -p tsconfig.test.json",
+    "test:client": "esbuild scripts/client-smoke.ts --bundle --platform=node --format=esm --alias:react-native=./scripts/fixtures/acceptance-rn.ts --outfile=../../.smoke/sdk-client.mjs --log-level=warning && node ../../.smoke/sdk-client.mjs"
   },
   "exports": {
     ".": "./src/index.ts",
@@ -35,8 +36,9 @@
   },
   "devDependencies": {
     "@types/node": "20.17.6",
-    "@ui-inspector/protocol": "workspace:*",
     "@types/react": "19.1.4",
+    "@ui-inspector/protocol": "workspace:*",
+    "esbuild": "0.24.2",
     "react": "19.3.0",
     "react-native": "0.81.6",
     "typescript": "5.6.3"

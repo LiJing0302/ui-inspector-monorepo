@@ -1,3 +1,4 @@
+import Select from './Select';
 import React from 'react';
 
 import type { CleanTierId, SamaCleanSuccess, SamaEngine, SamaRunResult, SamaTemplate } from '@shared/ipc';
@@ -287,26 +288,17 @@ const SamaPanel: React.FC<SamaPanelProps> = ({
       </div>
 
       <div className="acceptance-run">
-        <label className="sama-engine-pick">
+        <div className="sama-engine-pick">
           <span>引擎</span>
-          <select value={engine} onChange={(event) => setEngine(event.target.value as SamaEngine)} disabled={running}>
-            <option value="rules">确定性规则（不调 AI）</option>
-            <option value="mock">演练（mock，仅验链路）</option>
-            <option value="ai">AI 评审（用 App 里配好的 AI）</option>
-          </select>
-        </label>
-        <label className="sama-engine-pick">
+          <Select label="引擎" value={engine} onChange={value => setEngine(value as SamaEngine)} disabled={running}
+            options={[{ value: 'rules', label: '确定性规则（不调 AI）' }, { value: 'mock', label: '演练（mock，仅验链路）' }, { value: 'ai', label: 'AI 评审（用 App 里配好的 AI）' }]} />
+        </div>
+        <div className="sama-engine-pick">
           <span>分区口径</span>
-          <select
-            value={template}
-            onChange={(event) => setTemplate(event.target.value as SamaTemplate)}
-            disabled={running}
+          <Select label="分区口径" value={template} onChange={value => setTemplate(value as SamaTemplate)} disabled={running}
             title="决定设计稿怎么切片。粒度越细，'下半页没有像素证据'越容易被识别出来；手工分区是为特定设计稿手写的 y 区间，换稿不要用。"
-          >
-            <option value="default">{TEMPLATE_LABEL.default}</option>
-            <option value="bundle">{TEMPLATE_LABEL.bundle}</option>
-          </select>
-        </label>
+            options={[{ value: 'default', label: TEMPLATE_LABEL.default }, { value: 'bundle', label: TEMPLATE_LABEL.bundle }]} />
+        </div>
         <div className="acceptance-run-actions">
           <button type="button" className="btn" disabled={cleanBusy} onClick={loadClean}>
             {cleanBusy ? '读取中…' : '检查清洗'}

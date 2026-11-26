@@ -1,4 +1,5 @@
 import React from 'react';
+import OpacitySlider from './OpacitySlider';
 
 import {
   MIN_OVERLAY_OPACITY,
@@ -76,7 +77,59 @@ const MARK_TOOLS: ToolSpec[] = [
     icon: <svg viewBox="0 0 20 20"><path d="M4 16 15.75 4.25M7 4.25h8.75V13" /></svg>,
     label: '箭头',
   },
+  {
+    key: 'text',
+    icon: <svg viewBox="0 0 20 20"><path d="M3.5 5V3.5h13V5M10 3.5v13M7 16.5h6" /></svg>,
+    label: '文字',
+  },
 ];
+
+const ANNOTATION_COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#a855f7', '#111827', '#ffffff'];
+
+export const AnnotationToolbar: React.FC<{
+  activeTool: string;
+  onActiveToolChange: (tool: string) => void;
+  color: string;
+  onColorChange: (color: string) => void;
+  canUndo: boolean;
+  onUndo: () => void;
+  onClear: () => void;
+}> = ({ activeTool, onActiveToolChange, color, onColorChange, canUndo, onUndo, onClear }) => (
+  <div className="annotation-floating-toolbar" role="toolbar" aria-label="画布工具">
+    {MARK_TOOLS.map(tool => (
+      <button key={tool.key} type="button" data-annotation-tool={tool.key} className={`tool${activeTool === tool.key ? ' active' : ''}`}
+        aria-label={tool.label} aria-pressed={activeTool === tool.key} title={tool.label}
+        onClick={() => onActiveToolChange(activeTool === tool.key ? 'full' : tool.key)}>
+        <span className="ico" aria-hidden="true">{tool.icon}</span>
+        <span className="label">{tool.label}</span>
+      </button>
+    ))}
+    {['rect', 'arrow', 'text'].includes(activeTool) && (
+      <div className="annotation-colors" role="group" aria-label="标注颜色">
+        {ANNOTATION_COLORS.map(value => (
+          <button key={value} type="button" className={`annotation-color${color === value ? ' active' : ''}`}
+            aria-label={`标注颜色 ${value}`} aria-pressed={color === value} title={value}
+            onClick={() => onColorChange(value)}>
+            <span style={{ backgroundColor: value }} />
+          </button>
+        ))}
+      </div>
+    )}
+    <span className="annotation-toolbar-divider" aria-hidden="true" />
+    <button type="button" className="tool annotation-action" disabled={!canUndo} onClick={onUndo} title="撤销上一次标注或取色">
+      撤销
+    </button>
+    <button type="button" className="tool annotation-action" disabled={!canUndo} onClick={onClear} title="清空所有标注和取色">
+      清空
+    </button>
+    {MARK_TOOLS.some(tool => tool.key === activeTool) && (
+      <button type="button" data-annotation-tool="full" className="tool annotation-action annotation-done"
+        onClick={() => onActiveToolChange('full')} title="完成并退出当前工具">
+        完成
+      </button>
+    )}
+  </div>
+);
 
 const COMPARE_TOOLS: OverlayCompare[] = ['opacity', 'difference', 'wipe'];
 
@@ -118,18 +171,12 @@ const VerifyToolbar: React.FC<VerifyToolbarProps> = ({
       ? `${tool.label}：这一页缺图（设计稿或截图缺少底图）`
         : blocked
           ? `${tool.label}：尚未实现`
-        : tool.key === 'picker'
-          ? '取色：点击画布中的像素，读取当前颜色'
-          : tool.key === 'rect'
-            ? '画框：在画布上拖拽创建矩形标注'
-            : tool.key === 'arrow'
-              ? '箭头：在画布上拖拽创建方向标注'
-              : tool.label;
+        : tool.label;
     return (
       <button
         key={tool.key}
         type="button"
-        className={`tool${activeTool === tool.key ? ' active' : ''}${disabled ? ' pending' : ''}`}
+        className={`tool${activeTool === tool.key || (tool.key === 'full' && ['picker', 'rect', 'arrow', 'text'].includes(activeTool)) ? ' active' : ''}${disabled ? ' pending' : ''}`}
         title={title}
         aria-label={tool.label}
         aria-disabled={disabled}
@@ -167,9 +214,6 @@ const VerifyToolbar: React.FC<VerifyToolbarProps> = ({
         <div className="toolbar-tool-group" role="group" aria-label="验收模式">
           {MODE_TOOLS.map(renderTool)}
         </div>
-        <div className="toolbar-tool-group annotation-tools" role="group" aria-label="标注工具">
-          {MARK_TOOLS.map(renderTool)}
-        </div>
       </div>
 
       {/* 叠图子模式条：只在叠图模式下出现。
@@ -195,13 +239,10 @@ const VerifyToolbar: React.FC<VerifyToolbarProps> = ({
           {compare === 'opacity' && (
             <label className="cmp-slider">
               <span className="subrow-title">透明度</span>
-              <input
-                type="range"
+              <OpacitySlider
                 min={Math.round(MIN_OVERLAY_OPACITY * 100)}
-                max={100}
-                step={1}
                 value={Math.round(overlayOpacity * 100)}
-                onChange={(event) => onOverlayOpacityChange(Number(event.target.value) / 100)}
+                onChange={value => onOverlayOpacityChange(value / 100)}
               />
               <span className="cmp-value">{Math.round(overlayOpacity * 100)}%</span>
             </label>

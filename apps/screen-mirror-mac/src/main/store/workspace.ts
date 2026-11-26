@@ -19,15 +19,55 @@
 
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 
-import type { RequirementMeta } from '../../types/verify';
+import type { FeishuRequirementLink, FeishuIssueSync, Issue, RequirementMeta, RequirementFrontendOwner } from '../../types/verify';
 import { readJsonSafe, writeJsonAtomic } from './atomic';
-import { indexPath, requirementDir, requirementsRoot } from './paths';
+import { indexPath, requirementDir, requirementsRoot, workspaceRoot } from './paths';
+import { seedSampleRequirement } from './sampleRequirement';
 
 const INDEX_VERSION = 1;
+
+export interface FeishuDeletion {
+  issueId: string;
+  requirementId: string;
+  link: FeishuRequirementLink;
+  recordId?: string;
+  createRequest?: FeishuIssueSync['createRequest'];
+  attempts?: number;
+  retryAt?: string;
+  error?: string;
+}
 
 interface WorkspaceIndex {
   version: number;
   requirements: RequirementMeta[];
+  feishuDeletions: FeishuDeletion[];
+}
+
+/** Queue deletion in the same index transaction as removing the local issue. */
+export function queueFeishuDeletions(requirement: RequirementMeta, issues: Issue[], queue: FeishuDeletion[]): void {
+  const link = requirement.feishu;
+  if (!link) return;
+  for (const issue of issues) {
+    const sync = issue.feishuSync;
+    if (!sync || sync.linkId !== link.id || queue.some(item => item.issueId === issue.id && item.link.id === link.id)) continue;
+    queue.push({ issueId: issue.id, requirementId: requirement.id, link: structuredClone(link),
+      ...(sync.recordId ? { recordId: sync.recordId } : {}),
+      ...(sync.createRequest ? { createRequest: structuredClone(sync.createRequest) } : {}) });
+  }
+}
+
+export function listFeishuDeletions(): Promise<FeishuDeletion[]> {
+  return enqueue(async () => structuredClone((await readIndex()).feishuDeletions));
+}
+
+export function updateFeishuDeletion(issueId: string, linkId: string, update: (item: FeishuDeletion) => boolean): Promise<void> {
+  return enqueue(async () => {
+    const index = await readIndex();
+    const i = index.feishuDeletions.findIndex(item => item.issueId === issueId && item.link.id === linkId);
+    if (i < 0) return;
+    if (update(index.feishuDeletions[i])) index.feishuDeletions.splice(i, 1);
+    await persist();
+  });
 }
 
 /** 内存缓存；首次访问时惰性加载 */
@@ -54,10 +94,10 @@ async function readIndex(): Promise<WorkspaceIndex> {
 
   const raw = await readJsonSafe<WorkspaceIndex>(indexPath());
   if (raw && Array.isArray(raw.requirements)) {
-    cached = { version: raw.version ?? INDEX_VERSION, requirements: raw.requirements };
+    cached = { version: raw.version ?? INDEX_VERSION, requirements: raw.requirements, feishuDeletions: Array.isArray(raw.feishuDeletions) ? raw.feishuDeletions : [] };
   } else {
     // 首次运行，或 index.json 损坏：都退化成空库，不让应用起不来
-    cached = { version: INDEX_VERSION, requirements: [] };
+    cached = { version: INDEX_VERSION, requirements: [], feishuDeletions: [] };
   }
   return cached;
 }
@@ -79,9 +119,10 @@ async function dirExists(dir: string): Promise<boolean> {
  * 初始化：建目录 → 加载索引 → reconcile。
  * 在 `app.whenReady()` 之后调用。
  */
-export function initWorkspace(): Promise<void> {
+export function initWorkspace(sampleRoot?: string): Promise<void> {
   return enqueue(async () => {
     await mkdir(requirementsRoot(), { recursive: true });
+    if (sampleRoot) await seedSampleRequirement(workspaceRoot(), sampleRoot);
     const index = await readIndex();
 
     // 索引有、目录没了 → 丢弃该条目（可能是上次删除只删了一半）
@@ -122,7 +163,7 @@ export function getRequirement(id: string): Promise<RequirementMeta | null> {
   });
 }
 
-export function createRequirement(input: { name: string; description?: string }): Promise<RequirementMeta> {
+export function createRequirement(input: { name: string; description?: string; frontendOwners?: RequirementFrontendOwner[]; frontendPlatform?: string; feishu?: RequirementMeta['feishu'] }): Promise<RequirementMeta> {
   return enqueue(async () => {
     const index = await readIndex();
     const timestamp = nowIso();
@@ -130,6 +171,9 @@ export function createRequirement(input: { name: string; description?: string })
       id: newId(),
       name: input.name.trim() || '未命名需求',
       description: input.description?.trim() || undefined,
+      frontendPlatform: input.frontendPlatform?.trim() || 'APP',
+      feishu: input.feishu,
+      frontendOwners: input.frontendOwners?.filter(item => item.platform.trim() && item.owner.trim()).map(item => ({ platform: item.platform.trim(), owner: item.owner.trim() })),
       createdAt: timestamp,
       updatedAt: timestamp,
       designAssets: [],
@@ -171,14 +215,14 @@ export function deleteRequirement(id: string): Promise<void> {
  */
 export function mutateRequirement<T>(
   id: string,
-  mutator: (requirement: RequirementMeta) => T | Promise<T>,
+  mutator: (requirement: RequirementMeta, feishuDeletions: FeishuDeletion[]) => T | Promise<T>,
 ): Promise<T> {
   return enqueue(async () => {
     const index = await readIndex();
     const requirement = index.requirements.find((r) => r.id === id);
     if (!requirement) throw new Error(`需求不存在：${id}`);
 
-    const result = await mutator(requirement);
+    const result = await mutator(requirement, index.feishuDeletions);
     requirement.updatedAt = nowIso();
     await persist();
     return result;

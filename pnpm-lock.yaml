@@ -42,6 +42,9 @@ importers:
       '@yume-chan/adb-server-node-tcp':
         specifier: ^3.0.0-beta.2
         version: 3.0.0-beta.2
+      dotenv:
+        specifier: ^18.0.9
+        version: 18.0.9
       jszip:
         specifier: ^3.10.2
         version: 3.10.2
@@ -151,6 +154,9 @@ importers:
       '@ui-inspector/protocol':
         specifier: workspace:*
         version: link:../inspector-protocol
+      esbuild:
+        specifier: 0.24.2
+        version: 0.24.2
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -1777,6 +1783,11 @@ packages:
 
   dotenv-expand@5.1.0:
     resolution: {integrity: sha512-YXQl1DSa4/PQyRfgrv6aoNjhasp/p4qs9FjJ4q4cQk+8m4r6k4ZSiEyytKG8f8W9gi8WsQtIObNmKd+tMzNTmA==}
+
+  dotenv@18.0.9:
+    resolution: {integrity: sha512-3fVOW4cB02R066PUSwn8O4TJyz9NckQl7F81blIbaq9jKBm2tSmOKky7ZHIXzGvkVPXCSn6jkpziBPZdGFs8Tw==}
+    engines: {node: '>=12'}
+    hasBin: true
 
   dotenv@9.0.2:
     resolution: {integrity: sha512-I9OvvrHp4pIARv4+x9iuewrWycX6CcZtoAu1XrzPxc5UygMJXJZYmBsynku8IkrJwgypE5DGNjDPmPRhDCptUg==}
@@ -5410,6 +5421,8 @@ snapshots:
       domhandler: 5.0.3
 
   dotenv-expand@5.1.0: {}
+
+  dotenv@18.0.9: {}
 
   dotenv@9.0.2: {}
 

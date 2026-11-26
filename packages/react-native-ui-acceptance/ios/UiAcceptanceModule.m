@@ -1,4 +1,5 @@
 #import "UiAcceptanceModule.h"
+#import "HMUiAcceptanceOverlayView.h"
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -14,11 +15,6 @@ typedef struct {
   NSInteger maxNodes;
   NSTimeInterval refreshInterval;
 } HMUiAcceptanceOptions;
-
-@interface HMUiAcceptanceOverlayView : UIView
-@property(nonatomic, copy) NSArray<NSDictionary *> *nodes;
-@property(nonatomic, assign) BOOL showLabels;
-@end
 
 /**
  * 一次遍历的统计量，只服务于 `snapshot.collection` 的如实上报。
@@ -628,19 +624,6 @@ static NSString *HMAppBundleIdentifier(void) {
 }
 
 /**
- * window 的屏幕倍数（pt → 像素）。
- *
- * 截图与节点几何都取自这一个函数：两处各自取一次 `screen.scale` 的话，
- * 一旦某处取到 nil 退回 1.0，就会出现「图是 3x、坐标是 1x」这种只差一个倍数、
- * 却要花很久才能看出根因的错位。
- */
-static CGFloat HMWindowScale(UIWindow *window) {
-  UIScreen *screen = window.screen ?: window.windowScene.screen;
-  CGFloat scale = screen.scale;
-  return scale > 0 ? scale : 1.0;
-}
-
-/**
  * 把整窗渲染成一张位图。
  *
  * 两个刻意之处：
@@ -766,6 +749,22 @@ RCT_EXPORT_MODULE(UiAcceptanceModule);
 
 + (BOOL)requiresMainQueueSetup {
   return YES;
+}
+
+RCT_REMAP_METHOD(getAcceptanceAddress,
+                 getAcceptanceAddressWithResolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject) {
+  (void)reject;
+  resolve([[NSUserDefaults standardUserDefaults] stringForKey:@"ui_acceptance.mac_address"]);
+}
+
+RCT_REMAP_METHOD(setAcceptanceAddress,
+                 setAcceptanceAddress:(NSString *)address
+                 resolver:(RCTPromiseResolveBlock)resolve
+                 rejecter:(RCTPromiseRejectBlock)reject) {
+  (void)reject;
+  [[NSUserDefaults standardUserDefaults] setObject:address forKey:@"ui_acceptance.mac_address"];
+  resolve(@YES);
 }
 
 RCT_REMAP_METHOD(start,
@@ -1074,7 +1073,11 @@ RCT_REMAP_METHOD(captureBundle,
          clipWindow:(CGRect)clipWindow
               nodes:(NSMutableArray<NSDictionary *> *)nodes
               stats:(HMCollectStats *)stats {
-  if (view == self.overlayView) {
+  // The React Native floating controls occupy a full-screen SafeAreaView, even
+  // while their buttons are hidden for capture. Skip the marked root and its
+  // descendants, leaving ordinary application safe areas untouched.
+  if (view == self.overlayView ||
+      [view.accessibilityIdentifier isEqualToString:@"react-native-ui-acceptance.dev-tools"]) {
     return;
   }
   if (nodes.count >= self.options.maxNodes) {
@@ -1189,64 +1192,6 @@ RCT_REMAP_METHOD(captureBundle,
     if (nodes.count >= self.options.maxNodes) {
       stats.nodeLimitReached = YES;
       break;
-    }
-  }
-}
-
-@end
-
-@implementation HMUiAcceptanceOverlayView
-
-- (instancetype)initWithFrame:(CGRect)frame {
-  self = [super initWithFrame:frame];
-  if (self) {
-    self.backgroundColor = UIColor.clearColor;
-    self.opaque = NO;
-    self.userInteractionEnabled = NO;
-    self.nodes = @[];
-  }
-  return self;
-}
-
-- (void)setNodes:(NSArray<NSDictionary *> *)nodes {
-  _nodes = [nodes copy];
-  [self setNeedsDisplay];
-}
-
-- (void)drawRect:(CGRect)rect {
-  (void)rect;
-  // 线宽要除以屏幕倍数才能画出**一物理像素**的细线（1pt 在 3x 屏上是 3px，看着像粗线）。
-  // 浮层已从父视图摘下来但还留着一次绘制时 window 为 nil，此时退回 traitCollection；
-  // `UIScreen.mainScreen` 在 iOS 26 起被标记弃用，不再用它。
-  CGFloat scale = self.window != nil ? HMWindowScale(self.window) : self.traitCollection.displayScale;
-  if (!(scale > 0)) {
-    scale = 1.0;
-  }
-  CGContextRef context = UIGraphicsGetCurrentContext();
-  CGContextSetLineWidth(context, 1.0 / scale);
-  for (NSDictionary *node in self.nodes) {
-    NSInteger depth = [node[@"depth"] integerValue];
-    CGFloat hue = (CGFloat)((depth * 37) % 360) / 360.0;
-    UIColor *color = [UIColor colorWithHue:hue saturation:0.85 brightness:0.95 alpha:0.75];
-    CGContextSetStrokeColorWithColor(context, color.CGColor);
-    CGRect nodeRect = CGRectMake(
-      [node[@"x"] doubleValue],
-      [node[@"y"] doubleValue],
-      [node[@"width"] doubleValue],
-      [node[@"height"] doubleValue]
-    );
-    CGContextStrokeRect(context, nodeRect);
-
-    if (self.showLabels && CGRectGetWidth(nodeRect) > 16 && CGRectGetHeight(nodeRect) > 12) {
-      NSString *className = node[@"className"];
-      NSString *label = [NSString stringWithFormat:@"%@ %.0fx%.0f", className.lastPathComponent,
-                                                   CGRectGetWidth(nodeRect), CGRectGetHeight(nodeRect)];
-      NSDictionary *attributes = @{
-        NSFontAttributeName: [UIFont systemFontOfSize:9],
-        NSForegroundColorAttributeName: UIColor.blackColor,
-      };
-      [label drawAtPoint:CGPointMake(CGRectGetMinX(nodeRect) + 2, CGRectGetMinY(nodeRect) + 10)
-          withAttributes:attributes];
     }
   }
 }

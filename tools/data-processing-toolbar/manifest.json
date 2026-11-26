@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "数据处理工具栏",
+  "version": "0.1.0",
+  "description": "在支持的页面执行本地数据处理任务。",
+  "action": { "default_popup": "popup.html", "default_title": "数据处理工具栏" },
+  "web_accessible_resources": [
+    {
+      "resources": ["assets/opportunity-import-template.xlsx"],
+      "matches": ["https://e.dianping.com/*"]
+    }
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://e.dianping.com/vg-pc-platform-customer-center/*"],
+      "js": ["vendor/jszip.min.js", "xlsx-export.js", "adapters/dianping.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://e.dianping.com/vg-pc-platform-customer-center/*"],
+      "js": ["registry.js", "page-action.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}

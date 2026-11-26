@@ -548,7 +548,11 @@ export interface DesignAssetMeta {
 }
 
 /** App 快照元数据（一次抓屏） */
+export type AppCarrier = 'app' | 'miniprogram' | 'h5';
+
 export interface AppSnapshotMeta {
+  appName?: string;
+  appCarrier?: AppCarrier;
   sdkVersion?: string;
   acceptanceContext?: AcceptanceContext;
   /** Native page/window logical width; screenshot width remains the canvas frame width. */
@@ -661,14 +665,54 @@ export interface IssueImage {
   height: number;
 }
 
+/** Field names in the linked Feishu data table. */
+export interface FeishuFieldMapping {
+  issueId: string;
+  description: string;
+  severity: string;
+  createdAt: string;
+  images: string;
+  status?: string;
+  appName?: string;
+  platform?: string;
+  appCarrier?: string;
+}
+
+export interface FeishuRequirementLink {
+  id: string;
+  url: string;
+  appToken: string;
+  tableId: string;
+  tableName: string;
+  fields: FeishuFieldMapping;
+}
+
+export interface FeishuIssueSync {
+  linkId: string;
+  status: 'pending' | 'syncing' | 'synced' | 'failed';
+  revision: number;
+  recordId?: string;
+  /** Exact in-flight create request, persisted to retry an ambiguous response idempotently. */
+  createRequest?: { token: string; revision: number; fields: Record<string, unknown> };
+  error?: string;
+  attempts?: number;
+  retryAt?: string;
+}
+
 /** 问题标记 */
 export interface Issue {
+  /** True when identity was frozen at issue creation, including unknown values. */
+  appIdentityCaptured?: boolean;
+  appName?: string;
+  platform?: 'ios' | 'android';
+  appCarrier?: AppCarrier;
+  feishuSync?: FeishuIssueSync;
   /** Frozen manual measurement values and capture contract at issue creation. */
   acceptanceEvidence?: string;
   id: string;
   requirementId: string;
   pairId: string;
-  source: 'design' | 'app' | 'both';
+  source: 'design' | 'app' | 'both' | 'general';
   /** 逻辑坐标；null 表示整页问题 */
   position: { x: number; y: number } | null;
   nodeId: string | null;
@@ -677,15 +721,25 @@ export interface Issue {
   severity: IssueSeverity;
   description: string;
   image?: IssueImage;
+  /** Multiple screenshots; older issues may instead have a single image. */
+  images?: IssueImage[];
   status: IssueStatus;
   createdAt: string;
 }
 
 /** 需求（一次验收的容器） */
+export interface RequirementFrontendOwner {
+  platform: string;
+  owner: string;
+}
+
 export interface RequirementMeta {
   id: string;
   name: string;
   description?: string;
+  frontendOwners?: RequirementFrontendOwner[];
+  frontendPlatform?: string;
+  feishu?: FeishuRequirementLink;
   createdAt: string;
   updatedAt: string;
   designAssets: DesignAssetMeta[];

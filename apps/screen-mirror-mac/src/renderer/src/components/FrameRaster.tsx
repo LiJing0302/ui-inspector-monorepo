@@ -11,7 +11,7 @@ import {
 } from '../lib/compare';
 import { formatMeasure, type MeasureAxis, type MeasureLine } from '../lib/measure';
 import { pixelGridCellPx, pixelGridPhase, shouldUseCrispSampling } from '../lib/zoom';
-import type { RasterAnnotation } from '../lib/annotation';
+import { DEFAULT_ANNOTATION_COLOR, type RasterAnnotation } from '../lib/annotation';
 
 /** 各帧底图的来源描述。世界坐标不在这里 —— 由 FrameRaster 自己测量，见 useFrameRects */
 export interface RasterFrameSource {
@@ -554,15 +554,18 @@ const FrameRaster: React.FC<FrameRasterProps> = ({
     // difference 是逐通道相减取绝对值：完全相同 → 黑；偏一点 → 立刻发亮。
     // 找 1px 错位比肉眼来回切图快得多。
     if (overlay.compare === 'difference') return { mixBlendMode: 'difference' };
-    return { clipPath: wipeClipPath(overlay.wipeRatio) };
-  }, [overlay]);
+    const design = boxes.find((box) => box.source === 'design');
+    const app = boxes.find((box) => box.source === 'app');
+    return { clipPath: wipeClipPath(overlay.wipeRatio, design && app ? {
+      designX: design.worldX, designWidth: design.worldWidth,
+      appX: app.worldX, appWidth: app.worldWidth,
+    } : undefined) };
+  }, [overlay, boxes]);
 
   /**
    * 擦拭分隔线的屏幕位置。
    *
-   * 横向基准取**设计稿帧**：叠图下两帧同原点、同宽（截图帧已按宽对齐），用哪一个数值
-   * 都一样，但必须与 `handleWipeDown` 的换算取同一个 —— 两处各取一个帧，
-   * 迟早会出现「拖到 50% 但线画在 47%」。
+   * 横向基准取**设计稿帧**，截图可独立移动；裁剪边界与拖拽换算均使用同一基准。
    *
    * 纵向取两帧的**并集**：截图帧常比设计稿高，只按设计稿画的话，线会在半空中断掉，
    * 而下面那截恰恰是只有截图才有内容的地方 —— 分割线在那里断掉看起来像图层坏了。
@@ -793,12 +796,17 @@ const FrameRaster: React.FC<FrameRasterProps> = ({
 
   const annotationBoxes = useMemo<Array<RasterAnnotation & { style: React.CSSProperties }>>(() => {
     return (annotations ?? []).flatMap((annotation) => {
-      const projection = projectionOf(annotation.source);
+      const projection = annotation.source === 'canvas'
+        ? { originX: tx, originY: ty, scale: safeZoom }
+        : projectionOf(annotation.source);
       if (!projection) return [];
       const startX = toScreenX(projection, annotation.start.x);
       const startY = toScreenY(projection, annotation.start.y);
       const endX = toScreenX(projection, annotation.end.x);
       const endY = toScreenY(projection, annotation.end.y);
+      if (annotation.kind === 'text') {
+        return [{ ...annotation, style: { left: startX, top: startY } }];
+      }
       if (annotation.kind === 'rect') {
         return [
           {
@@ -827,7 +835,7 @@ const FrameRaster: React.FC<FrameRasterProps> = ({
         },
       ];
     });
-  }, [annotations, projectionOf]);
+  }, [annotations, projectionOf, tx, ty, safeZoom]);
 
   /**
    * 间距读数线的屏幕几何。
@@ -1035,8 +1043,8 @@ const FrameRaster: React.FC<FrameRasterProps> = ({
         <div
           key={item.id}
           className={`raster-annotation raster-annotation-${item.kind}`}
-          style={item.style}
-        />
+          style={{ ...item.style, ['--annotation-color' as string]: item.color ?? DEFAULT_ANNOTATION_COLOR }}
+        >{item.kind === 'text' ? item.text : null}</div>
       ))}
 
       {/* 待配对组（标注模式）：压在选中框之上。理由见 `pendingHighlight` 的注释 ——

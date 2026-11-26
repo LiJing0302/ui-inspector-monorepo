@@ -99,16 +99,22 @@ export function overlayOffsetFromDrag(input: {
 }
 
 /**
- * 擦拭的裁剪：**保留右侧**，也就是「左边露设计稿、右边露截图」。
- *
- * `inset()` 的四值是 top / right / bottom / left，削减的是**自身**的边。
- * 想让左侧那一块露出底下的设计稿，就得把截图的左边裁掉 `ratio`，所以写 left 位。
- * 写成 `inset(0 X% 0 0)`（裁右边）的话，交互会与手柄方向相反——
- * 手柄往右拖、露出来的却是左边，这种「反直觉」在验收里会被当成 bug 反复报。
+ * 擦拭线以设计稿为基准。截图移动后，将该世界坐标换算为截图自身的裁剪比例，
+ * 并允许 0% / 100%，以正确处理截图完全位于分隔线一侧的情况。
  */
-export function wipeClipPath(ratio: number): string {
+export function wipeClipPath(ratio: number, frames?: {
+  designX: number;
+  designWidth: number;
+  appX: number;
+  appWidth: number;
+}): string {
   const clamped = clampWipeRatio(ratio);
-  return `inset(0 0 0 ${(clamped * 100).toFixed(3)}%)`;
+  let cut = clamped;
+  if (frames && Number.isFinite(frames.designX) && Number.isFinite(frames.designWidth) && frames.designWidth > 0 &&
+      Number.isFinite(frames.appX) && Number.isFinite(frames.appWidth) && frames.appWidth > 0) {
+    cut = Math.max(0, Math.min(1, (frames.designX + frames.designWidth * clamped - frames.appX) / frames.appWidth));
+  }
+  return `inset(0 0 0 ${(cut * 100).toFixed(3)}%)`;
 }
 
 /** 把光标在视口内容里的横坐标换算成擦拭比例；帧宽非法时返回 null（不动，而不是跳到 0）。 */

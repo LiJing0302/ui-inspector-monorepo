@@ -1,9 +1,11 @@
 import React, { useCallback, useState } from 'react';
 
-import { platformLabel, type PairDraft, type RequirementMeta } from '@shared/verify';
+import type { PairDraft, RequirementMeta } from '@shared/verify';
 
 import { appSnapshotUrl, designAssetUrl } from '../lib/assets';
 import CaptureButton from './CaptureButton';
+import FeishuAppGuide from './FeishuAppGuide';
+import { identityText, useSnapshotFilters } from './SnapshotFilters';
 
 interface MatchBoardProps {
   requirementId: string;
@@ -64,6 +66,8 @@ const MatchBoard: React.FC<MatchBoardProps> = ({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draftLabel, setDraftLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const { matches, control } = useSnapshotFilters(requirement.appSnapshots);
+  const visibleSnapshots = requirement.appSnapshots.filter(matches);
 
   const commitRename = useCallback(
     async (snapshotId: string) => {
@@ -92,8 +96,7 @@ const MatchBoard: React.FC<MatchBoardProps> = ({
     </div>
   ) : !targetDesignId || !targetAppId ? (
     <div className="board-hint warn">
-      还没有配对：点下方任意设计稿 / 截图卡片即可开始建立（先点哪个都行），
-      或点左上角「＋ 新建配对」。
+      还没有配对：点下方任意设计稿 / 截图卡片即可开始建立
     </div>
   ) : null;
 
@@ -113,9 +116,23 @@ const MatchBoard: React.FC<MatchBoardProps> = ({
             <span className="column-count">{requirement.designAssets.length} 帧 · 插件直传</span>
           </div>
 
+          <div className="capture-hint figma-plugin-guide">
+            <div className="capture-hint-title">通过 Figma 插件导入{' '}
+              <FeishuAppGuide title="如何导入 Figma 插件" videoSrc="./guides/figma-plugin-install.mp4" description="下载并解压插件包，在 Figma 桌面端导入其中的 manifest.json。" />
+            </div>
+            <ol className="capture-steps">
+              <li>下载并解压插件包。</li>
+              <li>在 Figma 桌面端选择 Plugins → Development → Import plugin from manifest…，选择解压后的 manifest.json。</li>
+              <li>运行插件，选中设计稿和目标需求，点击「导入验收平台」。</li>
+            </ol>
+            <button type="button" className="btn tiny figma-plugin-download" onClick={() => {
+              void window.api.verify.saveFigmaPlugin().catch((cause: unknown) => setError(`保存插件失败：${cause instanceof Error ? cause.message : String(cause)}`));
+            }}>下载 Figma 插件</button>
+          </div>
+
           {requirement.designAssets.length === 0 ? (
             <div className="empty small">
-              还没有设计稿，请在顶部开启「插件直传」，再从 Figma 插件发送设计稿
+              还没有设计稿，请从 Figma 插件发送设计稿
             </div>
           ) : (
             <ul className="card-grid">
@@ -178,12 +195,14 @@ const MatchBoard: React.FC<MatchBoardProps> = ({
           </div>
 
           <CaptureButton requirementId={requirementId} onCaptured={onChanged} />
+          {control}
 
           {requirement.appSnapshots.length === 0 ? (
             <div className="empty small">还没有截图，连上 USB 点「采集截图 + 节点」</div>
           ) : (
             <ul className="card-grid">
-              {requirement.appSnapshots.map((app) => {
+              {visibleSnapshots.length === 0 && <li className="empty small">没有符合筛选条件的截图</li>}
+              {visibleSnapshots.map((app) => {
                 const paired = pairedAppIds.has(app.id);
                 return (
                   <li
@@ -248,17 +267,8 @@ const MatchBoard: React.FC<MatchBoardProps> = ({
                       <div className="asset-meta">
                         {app.width}×{app.height} dp
                       </div>
-                      {/*
-                        平台标签（2026-09-28 加）：一份需求里常同时躺着 iOS 与安卓的截图
-                        （`AppSnapshotMeta.platform` 是必填字段），卡片上不写就只能靠名字猜。
-                        平台名函数对缺该字段的**老快照**返回 null ⇒ 这里**不画**，
-                        与盒样式三态同一条哲学：没读到就不编。
-                      */}
-                      {platformLabel(app.platform) && (
-                        <div className="card-score">
-                          <span className="tag platform-tag">{platformLabel(app.platform)}</span>
-                        </div>
-                      )}
+                      <div className="snapshot-identity">{identityText(app)}</div>
+
                     </div>
                     {app.id === targetAppId && (
                       <span className="tag active-tag corner">当前</span>

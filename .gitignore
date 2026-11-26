@@ -24,3 +24,14 @@ resources/scrcpy-server
 reports/
 .playwright-cli/
 output/playwright/
+
+# Local environment secrets
+.env
+.env.*
+!.env.example
+
+# Generated from the Figma plugin during Mac app builds
+apps/screen-mirror-mac/src/renderer/public/figma-plugin.zip
+
+# Generated local Feishu credentials for the packaged Mac app
+apps/screen-mirror-mac/resources/feishu.env
