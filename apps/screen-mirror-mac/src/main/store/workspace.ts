@@ -148,11 +148,32 @@ export function initWorkspace(sampleRoot?: string): Promise<void> {
   });
 }
 
+
+/** 开发模式的临时设计稿容器：不展示在验收需求列表里。 */
+export const DEVELOPMENT_REQUIREMENT_NAME = '__design2code_development__';
+
+export function getOrCreateDevelopmentRequirement(): Promise<RequirementMeta> {
+  return enqueue(async () => {
+    const index = await readIndex();
+    const existing = index.requirements.find(item => item.name === DEVELOPMENT_REQUIREMENT_NAME);
+    if (existing) return existing;
+    const createdAt = nowIso();
+    const requirement: RequirementMeta = {
+      id: newId(), name: DEVELOPMENT_REQUIREMENT_NAME, createdAt, updatedAt: createdAt,
+      frontendPlatform: 'APP', designAssets: [], appSnapshots: [], pairs: [], issues: [],
+    };
+    await mkdir(requirementDir(requirement.id), { recursive: true });
+    index.requirements.push(requirement);
+    await persist();
+    return requirement;
+  });
+}
+
 /** 需求列表，按最近更新倒序 */
 export function listRequirements(): Promise<RequirementMeta[]> {
   return enqueue(async () => {
     const index = await readIndex();
-    return [...index.requirements].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return [...index.requirements].filter(item => item.name !== DEVELOPMENT_REQUIREMENT_NAME).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   });
 }
 

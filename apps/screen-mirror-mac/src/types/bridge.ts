@@ -14,7 +14,7 @@
  */
 
 /** 协议版本：任一端不匹配即拒绝握手 */
-export const BRIDGE_PROTOCOL_VERSION = 1;
+export const BRIDGE_PROTOCOL_VERSION = 2;
 
 /**
  * 只绑回环地址，绝不绑 0.0.0.0（否则同局域网任何人都能推设计稿）。
@@ -57,7 +57,7 @@ export type BridgeClientMessage =
   | { type: 'list-requirements' }
   | {
       type: 'upload-begin';
-      requirementId: string;
+      requirementId?: string;
       fileName: string;
       byteLength: number;
       conflict: BridgeConflictPolicy;
@@ -73,6 +73,7 @@ export type BridgeClientMessage =
 export type BridgeServerMessage =
   | {
       type: 'welcome';
+      target: 'develop' | 'verify';
       protocol: number;
       app: string;
       version: string;
@@ -82,7 +83,8 @@ export type BridgeServerMessage =
       chunkBytes: number;
     }
   | { type: 'error'; code: BridgeErrorCode; message: string }
-  | { type: 'requirements'; items: BridgeRequirementBrief[] }
+  | { type: 'import-target'; target: 'develop' | 'verify' }
+  | { type: 'requirements'; items: BridgeRequirementBrief[]; target: 'develop' | 'verify' }
   | { type: 'upload-ready'; byteLength: number }
   | {
       type: 'upload-result';
@@ -139,6 +141,8 @@ export interface BridgeLastImport {
   requirementId: string;
   requirementName: string;
   packageName: string;
+  /** 本次成功导入、覆盖或跳过的设计素材，按导出顺序排列。 */
+  assetIds?: string[];
   importedAt: string;
   imported: number;
   replaced: number;

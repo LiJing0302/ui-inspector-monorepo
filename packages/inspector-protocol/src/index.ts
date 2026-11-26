@@ -1,3 +1,4 @@
+export * from './design2code';
 export * from './acceptance';
 
 export interface SourceRange {

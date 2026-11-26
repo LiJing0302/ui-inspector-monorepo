@@ -30,6 +30,9 @@ importers:
 
   apps/screen-mirror-mac:
     dependencies:
+      '@ui-inspector/design2code-core':
+        specifier: workspace:*
+        version: link:../../packages/design2code-core
       '@ui-inspector/protocol':
         specifier: workspace:*
         version: link:../../packages/inspector-protocol
@@ -140,6 +143,8 @@ importers:
       typescript:
         specifier: 5.6.3
         version: 5.6.3
+
+  packages/design2code-core: {}
 
   packages/inspector-protocol: {}
 

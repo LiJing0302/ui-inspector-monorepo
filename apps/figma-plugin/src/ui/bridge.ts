@@ -61,6 +61,7 @@ export class BridgeError extends Error {
 }
 
 export interface BridgeState {
+  target: 'develop' | 'verify';
   phase: 'idle' | 'connecting' | 'ready' | 'uploading';
   port: number;
   chunkBytes: number;
@@ -71,7 +72,7 @@ export interface BridgeState {
 }
 
 export interface UploadInput {
-  requirementId: string;
+  requirementId?: string;
   fileName: string;
   bytes: Uint8Array;
   conflict: BridgeConflictPolicy;
@@ -91,6 +92,7 @@ export class BridgeClient {
   private waiters = new Map<string, Waiter>();
 
   private state: BridgeState = {
+    target: 'verify',
     phase: 'idle',
     port: BRIDGE_DEFAULT_PORT,
     chunkBytes: BRIDGE_CHUNK_BYTES,
@@ -139,7 +141,7 @@ export class BridgeClient {
     const message = await pending;
     if (message.type !== 'requirements') throw new BridgeError('Mac 应用返回了预期之外的消息');
 
-    this.patch({ requirements: message.items });
+    this.patch({ requirements: message.items, target: message.target });
     return message.items;
   }
 
@@ -251,6 +253,7 @@ export class BridgeClient {
             this.ready = true;
             this.patch({
               phase: 'ready',
+              target: message.target,
               port: message.port,
               chunkBytes: message.chunkBytes || BRIDGE_CHUNK_BYTES,
               error: null,
@@ -293,6 +296,7 @@ export class BridgeClient {
       return;
     }
 
+    if (message.type === 'import-target') { this.patch({ target: message.target }); return; }
     if (message.type === 'error') {
       const error = new BridgeError(message.message, message.code);
       // 协议不一致是"整条通道不可用"，值得直接显示在面板上
@@ -303,7 +307,7 @@ export class BridgeClient {
     }
 
     // 给面板留一份需求列表（下次打开面板无需重新请求）
-    if (message.type === 'requirements') this.patch({ requirements: message.items });
+    if (message.type === 'requirements') this.patch({ requirements: message.items, target: message.target });
     this.settle(message.type, message);
   }
 

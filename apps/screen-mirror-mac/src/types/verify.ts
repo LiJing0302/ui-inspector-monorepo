@@ -533,6 +533,8 @@ export interface DesignAssetMeta {
   /** 是否帧级导出；只有帧级才作为整页设计稿参与匹配 */
   isFrameLevel: boolean;
 
+  /** 图片填充 hash 到素材目录下文件名的映射；旧设计稿可能没有。 */
+  imageAssets?: Record<string, string>;
   schemaFile: string;
   screenshotFile: string;
   thumbnailFile: string;

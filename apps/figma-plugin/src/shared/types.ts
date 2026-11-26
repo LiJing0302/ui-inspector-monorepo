@@ -177,6 +177,8 @@ export interface ExportManifest {
   exportScale: number;
   imageFormat: 'PNG' | 'JPG';
   frames: FrameMeta[];
+  /** imageHash 到包内原始素材路径；同一素材跨页面只导出一次。 */
+  assets?: Record<string, string>;
 }
 
 /* ------------------------------ UI 协议 ------------------------------ */

@@ -16,7 +16,7 @@
  */
 
 /** 协议版本：与 Mac 端不一致会被拒绝握手 */
-export const BRIDGE_PROTOCOL_VERSION = 1;
+export const BRIDGE_PROTOCOL_VERSION = 2;
 
 /** 固定端口：manifest.json 的 allowedDomains 必须写死具体端口，改端口要同步改 manifest */
 export const BRIDGE_DEFAULT_PORT = 23457;
@@ -48,6 +48,7 @@ export interface BridgeRequirementBrief {
 export type BridgeConflictPolicy = 'skip' | 'replace';
 
 export interface BridgeWelcome {
+  target: 'develop' | 'verify';
   protocol: number;
   app: string;
   version: string;
@@ -81,7 +82,7 @@ export type BridgeClientMessage =
   | { type: 'list-requirements' }
   | {
       type: 'upload-begin';
-      requirementId: string;
+      requirementId?: string;
       fileName: string;
       byteLength: number;
       conflict: BridgeConflictPolicy;
@@ -95,6 +96,7 @@ export type BridgeClientMessage =
 export type BridgeServerMessage =
   | ({ type: 'welcome' } & BridgeWelcome)
   | { type: 'error'; code: BridgeErrorCode; message: string }
-  | { type: 'requirements'; items: BridgeRequirementBrief[] }
+  | { type: 'import-target'; target: 'develop' | 'verify' }
+  | { type: 'requirements'; items: BridgeRequirementBrief[]; target: 'develop' | 'verify' }
   | { type: 'upload-ready'; byteLength: number }
   | ({ type: 'upload-result' } & BridgeUploadResult);

@@ -105,7 +105,7 @@ function collectOptions(): ExportOptions {
     format: $<HTMLSelectElement>('opt-format').value as 'PNG' | 'JPG',
     withScreenshot: true,
     includeHidden: false,
-    includeImageFills: false,
+    includeImageFills: true,
     includeNestedFrames: true,
     includePreview: false,
   };
@@ -216,9 +216,10 @@ function renderMacState(state: BridgeState): void {
     $('mac-state').textContent = '已连接';
     connect.disabled = false;
     // 「刷新需求」在断开时会自动重连，所以不再需要一个单独的「重新连接」按钮
-    connect.textContent = '刷新需求';
+    connect.textContent = state.target === 'develop' ? '刷新连接' : '刷新需求';
     body.hidden = false;
-    setMacHint('导出后设计稿会直接落到这个需求里');
+    body.hidden = state.target === 'develop';
+    setMacHint(state.target === 'develop' ? '开发模式：仅选中一张设计页，导出后直接替换左侧画布，无需选择需求' : '导出后设计稿会直接落到这个需求里');
     renderRequirements(state.requirements);
   } else {
     $('mac-state').textContent = '未连接';
@@ -276,11 +277,11 @@ async function sendToMac(payload: {
   fileName: string;
   frameCount: number;
 }): Promise<void> {
-  const requirementId = $<HTMLSelectElement>('mac-requirement').value;
-  if (!requirementId) {
-    fallbackDownload(payload, '没有选中「目标需求」：请先点「连接」拉取需求列表，再选一个');
-    return;
-  }
+  // 每次导出先刷新目标，不能沿用插件中残留的验收需求。
+  if (!await refreshMac()) { fallbackDownload(payload, '无法连接 Mac 应用，请先打开 Electron 开发页面'); return; }
+  const development = bridge.getState().target === 'develop';
+  if (development && payload.frameCount !== 1) { fallbackDownload(payload, '开发模式只允许导入一张完整 Figma 页面'); return; }
+  const requirementId = development ? undefined : $<HTMLSelectElement>('mac-requirement').value || undefined;
 
   const conflict = $<HTMLSelectElement>('mac-conflict').value as BridgeConflictPolicy;
 

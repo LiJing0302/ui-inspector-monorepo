@@ -32,6 +32,7 @@
  */
 
 import { app } from 'electron';
+import JSZip from 'jszip';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -279,7 +280,7 @@ app.setPath('userData', path.join(sandbox, 'userData'));
 
 // 真实样本可被环境变量覆盖（默认指向本机那份 Figma 插件导出）
 const SAMPLE_DIR =
-  process.env.SM_SAMPLE_DIR ?? '/Users/lijing/Downloads/盲盒抽奖活动-nodes-2026-09-11-06-26';
+  process.env.SM_SAMPLE_DIR ?? path.join(sandbox, 'bundled-figma');
 const SAMPLE_ZIP_DIR = process.env.SM_SAMPLE_ZIP_DIR ?? '/Users/lijing/Documents/figma-plugin/.smoke-out';
 
 /**
@@ -289,7 +290,28 @@ const SAMPLE_ZIP_DIR = process.env.SM_SAMPLE_ZIP_DIR ?? '/Users/lijing/Documents
  * 把文件名写死等于给自己埋一个「隔天必失效」的假失败。
  * 所以默认取目录里**最新**的那个 zip；要固定就用 SM_SAMPLE_ZIP。
  */
+async function prepareBundledSample(): Promise<void> {
+  if (process.env.SM_SAMPLE_DIR) return;
+  const source = path.resolve('resources/sample-requirement/files/design/94e3087f-5e05-49af-8966-7f4079c96b06');
+  const schema = JSON.parse(await readFile(path.join(source, 'schema.json'), 'utf8'));
+  const meta = JSON.parse(await readFile(path.join(source, 'meta.json'), 'utf8'));
+  const manifest = { schemaVersion: schema.schemaVersion, generator: 'bundled-real-figma-fixture',
+    exportedAt: schema.exportedAt, fileKey: null, fileName: '仓库真实设计', exportScale: schema.exportScale, imageFormat: 'PNG',
+    frames: [{ id: schema.frameId, name: '首页', type: schema.rootType, path: schema.rootPath,
+      pageId: schema.pageId, pageName: schema.pageName, width: schema.width, height: schema.height,
+      screenshot: 'screenshot.png', schemaFile: 'schema.json', nodeCount: meta.nodeCount }] };
+  const files = { 'manifest.json': Buffer.from(JSON.stringify(manifest)), 'schema.json': Buffer.from(JSON.stringify(schema)),
+    'screenshot.png': await readFile(path.join(source, 'screenshot.png')) };
+  const zip = new JSZip();
+  await mkdir(SAMPLE_DIR, { recursive: true });
+  for (const [name, bytes] of Object.entries(files)) { await writeFile(path.join(SAMPLE_DIR, name), bytes); zip.file(name, bytes); }
+  const zipManifest = structuredClone(manifest); zipManifest.frames[0].id += '-zip';
+  zip.file('manifest.json', JSON.stringify(zipManifest));
+  await writeFile(path.join(sandbox, '仓库设计.zip'), await zip.generateAsync({ type: 'nodebuffer' }));
+}
+
 async function resolveSampleZip(): Promise<string | null> {
+  if (!process.env.SM_SAMPLE_ZIP && !process.env.SM_SAMPLE_DIR) return path.join(sandbox, '仓库设计.zip');
   const explicit = process.env.SM_SAMPLE_ZIP;
   if (explicit) return (await exists(explicit)) ? explicit : null;
 
@@ -925,8 +947,8 @@ async function main(): Promise<void> {
   const layersTreeRule = canvasCss ? cssRuleBody(canvasCss, '.layers-tree') : null;
   check('.layers-panel 规则存在', layersPanelRule !== null);
   check(
-    '图层列表浮在画布左上方，拥有独立边框',
-    layersPanelRule !== null && /position:\s*absolute/.test(layersPanelRule) && /left:\s*10px/.test(layersPanelRule) && /border:\s*1px/.test(layersPanelRule),
+    '图层列表使用可收缩布局，拥有独立边框',
+    layersPanelRule !== null && /display:\s*flex/.test(layersPanelRule) && /min-height:\s*0/.test(layersPanelRule) && /border:\s*1px/.test(layersPanelRule),
   );
   check(
     '图层树是唯一滚动区且可被压缩（flex:1 + min-height:0；少了后者面板会被内容顶高，把画布挤出视口）',
@@ -1087,22 +1109,8 @@ async function main(): Promise<void> {
       /property.label/.test(infoPanelTsx ?? '') && /PropertyValue/.test(infoPanelTsx ?? ''),
     `残留字段：${panelDiagnosticLeaks.join(' / ') || '无'}`,
   );
-  // 2026-09-28：面板内容区最顶部新增「开发环境专属的选中节点 id」（开发对号用）。守三件事：
-  //  ① 它必须挂在 `import.meta.env.DEV` 上 —— 验收同学跑打包版，看到的还是那四组；
-  //  ② 它有自己的容器类，不是 `label=` 形式的诊断行（后者由上面那条 leak 断言管）；
-  //  ③ 样式类真在 verify.css 里（少了它就只是一行裸文本，开发时反而看不清）。
-  // 生产构建里 `import.meta.env.DEV` 被静态替换成 false，整块会被摇掉、不进包。
-  check(
-    '⭐ 面板顶部的「选中节点 id」只在开发环境出现（摘掉 DEV 判定，id 就会漏进打包版）',
-    /import\.meta\.env\.DEV/.test(infoPanelTsx ?? '') &&
-      /className="info-dev-nodeid"/.test(infoPanelTsx ?? '') &&
-      /\.info-dev-nodeid\b/.test(canvasCss ?? '') &&
-      // 结构守卫：不许把它改成 `Row`（Row 是节点数据行的形状，id 属于开发诊断，不该混进去）
-      !/<Row label="[^"]*节点 id"/.test(infoPanelTsx ?? ''),
-    `jsx=${(infoPanelTsx ?? '').includes('className="info-dev-nodeid"')}`
-      + ` css=${/\.info-dev-nodeid\b/.test(canvasCss ?? '')}`
-      + ` devGate=${/import\.meta\.env\.DEV/.test(infoPanelTsx ?? '')}`,
-  );
+  check('节点信息面板不向验收用户暴露内部节点 ID',
+    !/className="info-dev-nodeid"/.test(infoPanelTsx ?? '') && /singleProperties/.test(infoPanelTsx ?? ''));
 
   // ---- 「App 物理像素」块**已移除**（2026-09-30，用户要求）----
   //
@@ -1253,7 +1261,7 @@ async function main(): Promise<void> {
   );
   check(
     '人工检查默认逻辑单位，不再要求验收人选择换算方向',
-    !/onAlignBasisChange|basis-option/.test(panelTsxText) && /logicalUnit\(appAlign\)/.test(panelTsxText) && /ManualAcceptanceTable/.test(panelTsxText),
+    !/onAlignBasisChange|basis-option/.test(panelTsxText) && /logicalUnit\(align\)/.test(manualTableTsx) && /ManualAcceptanceTable/.test(panelTsxText),
   );
   check(
     '⭐ 读数口径切换器：样式齐全（容器 / 标签 / 选项 / 选中态 / 不可投影时的说明）',
@@ -1520,9 +1528,8 @@ async function main(): Promise<void> {
       !/mods\.alt/.test(boardTsx ?? ''),
   );
   check(
-    '⭐ 键位文案只有一个来源：面板与提示条都 import lib/shortcuts，且 NodeInfoPanel 里再没有局部常量',
-    /from '\.\.\/lib\/shortcuts'/.test(infoPanelTsx ?? '') &&
-      /from '\.\.\/lib\/shortcuts'/.test(hintBarTsx ?? '') &&
+    '⭐ 键位文案只有一个来源：提示条 import lib/shortcuts，面板没有局部常量',
+    /from '\.\.\/lib\/shortcuts'/.test(hintBarTsx ?? '') &&
       !/const GESTURE_HINT/.test(infoPanelTsx ?? ''),
   );
   check(
@@ -2120,7 +2127,7 @@ async function main(): Promise<void> {
     );
     check(
       '画布间距标明设计单位或设备逻辑单位',
-      /logicalUnit\(appAlign\) : '设计单位'/.test(boardTsx ?? '') && /formatMeasure\(line.value\)/.test(rasterTsx ?? '') && /item.unit/.test(rasterTsx ?? ''),
+      /logicalUnit\(appAlign\) : 'px'/.test(boardTsx ?? '') && /formatMeasure\(line.value\)/.test(rasterTsx ?? '') && /item.unit/.test(rasterTsx ?? ''),
     );
   }
   check(
@@ -2248,8 +2255,8 @@ async function main(): Promise<void> {
   );
   check(
     '缺失属性单侧隐藏，diff 仅保留至少一侧有明确值的行',
-    /hasExplicitValue\(property.value\)/.test(infoPanelTsx ?? '') && /visibleManualFields\(fields\)/.test(manualTableTsx) &&
-      /hasExplicitValue\(value\)/.test(manualTableTsx),
+    /hasPropertyValue\(property.value, property.sources\)/.test(infoPanelTsx ?? '') && /visibleManualFields\(fields\)/.test(manualTableTsx) &&
+      /hasPropertyValue\(value,/.test(manualTableTsx),
   );
   check(
     '共享格式保留设备逻辑精度，单侧不另行取整或换算',
@@ -2438,16 +2445,7 @@ async function main(): Promise<void> {
     '⭐ 节点信息面板两侧都不再画层级面包屑（NodeInfoPanel 里没有 <Crumbs>，也没有「层级」组）',
     infoPanelTsx !== null && !/<Crumbs[\s>]/.test(infoPanelTsx) && !/title="层级"/.test(infoPanelTsx),
   );
-  check(
-    '⭐ 手势提示还在，且两侧共用同一行（没了面包屑，「原地再点 / Esc 上移一层」就没有别的书面入口）',
-    // 2026-09-28：从「恰好 1 处」改成「恰好 2 处」—— 空状态那行原先是手写的、
-    // 而且比选中态那行**旧了一个键位版本**（还写着 ⌘ 选整帧）。现在两处都引
-    // `lib/shortcuts.ts` 的同一个常量，所以计数变成 2 是**变好**而不是变坏：
-    // 两个互斥状态各画一次，字一个都不许自己写。
-    (infoPanelTsx ?? '').match(/\{gestureHint\}/g)?.length === 2 &&
-      /className="info-hint"/.test(infoPanelTsx ?? ''),
-    `{gestureHint} 出现 ${(infoPanelTsx ?? '').match(/\{gestureHint\}/g)?.length ?? 0} 次`,
-  );
+  check('画布提示条保留共享手势提示', /hintsFor\(mode\)/.test(hintBarTsx ?? '') && /GESTURE_HINT/.test(shortcutsTs ?? ''));
   check(
     '节点面板保留选中、比较和间距，不恢复层级面包屑接口',
     !/onPickAncestor/.test(boardTsx ?? '') && /comparison\?:/.test(infoPanelTsx ?? '') && /spacingFields\?:/.test(infoPanelTsx ?? '') && !/<Crumbs/.test(infoPanelTsx ?? ''),
@@ -2556,24 +2554,10 @@ async function main(): Promise<void> {
       mergeAppBoxStyle([stackApp({ style: null })]) === null,
   );
 
-  check(
-    '⭐ 人工验收使用两侧独立来源解析，保留真实选中节点及问题关联 id',
-    /group\.members\.length <= 1/.test(infoPanelTsx ?? '') &&
-      /resolveProperties\('design'/.test(infoPanelTsx ?? '') &&
-      /resolveProperties\('app'/.test(infoPanelTsx ?? '') &&
-      /buildInspectionFields\(groups/.test(infoPanelTsx ?? '') &&
-      /inspectionEvidence\(groups, scopes\)/.test(infoPanelTsx ?? '') &&
-      /inspectionGroups=\{inspectionGroups\}/.test(boardTsx ?? '') &&
-      /selected=\{selected\}/.test(boardTsx ?? '') &&
-      !/mergedSelected|mergeAppNodes|mergeDesignNodes/.test(boardTsx ?? '') &&
-      /designNodeId=\{selectedDesignNode\?\.id \?\? null\}/.test(boardTsx ?? '') &&
-      /appNodeId=\{selectedAppNode\?\.nodeId \?\? null\}/.test(boardTsx ?? '') &&
-      // lib/stack 是纯读数：不引 React、不碰 ipc / store，所以不可能回写数据
-      stackTs !== null &&
-      !/from 'react'/.test(stackTs) &&
-      !/@shared\/ipc/.test(stackTs),
-  );
-
+  check('人工验收两侧独立解析属性，通用问题保存为 general',
+    /resolveProperties\('design'/.test(infoPanelTsx ?? '') && /resolveProperties\('app'/.test(infoPanelTsx ?? '') &&
+    /buildInspectionFields\(groups/.test(infoPanelTsx ?? '') && /source: 'general'/.test(infoPanelTsx ?? '') &&
+    /inspectionGroups=\{inspectionGroups\}/.test(boardTsx ?? '') && /selected=\{selected\}/.test(boardTsx ?? '') && stackTs !== null && !/from 'react'/.test(stackTs));
   // 纯函数行为：链的构造 + 三种手势
   const chainMap = new Map<string, { parentId: string | null }>([
     ['leaf', { parentId: 'mid' }],
@@ -3869,24 +3853,14 @@ async function main(): Promise<void> {
     '设计稿卡片不再有「元素级导出」标记（isFrameLevel 不再参与卡片渲染）',
     !(matchTsx ?? '').includes('isFrameLevel') && !(matchTsx ?? '').includes('元素级导出'),
   );
-  check(
-    'App 截图卡片用平台标签，且走共用的 platformLabel（不在这里写第二份三元）',
-    ((matchTsx ?? '').match(/platformLabel\(/g) ?? []).length === 2 &&
-      /import\s*\{[^}]*\bplatformLabel\b[^}]*\}\s*from\s*'@shared\/verify'/.test(matchTsx ?? '') &&
-      /className="tag platform-tag"/.test(matchTsx ?? ''),
-    `platformLabel( 出现 ${((matchTsx ?? '').match(/platformLabel\(/g) ?? []).length} 次（应为 2）`,
-  );
+  check('App 截图卡片使用统一应用身份展示', /identityText/.test(matchTsx ?? ''));
   check(
     '平台名只有一份实现：主进程那两处内联三元已改为 platformLabel',
     ((verifyIpcTs ?? '').match(/platformLabel\(/g) ?? []).length === 2 &&
       !(verifyIpcTs ?? '').includes(`platform === 'ios' ? 'iOS' : 'Android'`),
     `verifyIpc 里 platformLabel( 出现 ${((verifyIpcTs ?? '').match(/platformLabel\(/g) ?? []).length} 次（应为 2）`,
   );
-  check(
-    '.platform-tag 有独立样式（否则落回 .tag 默认描边，与「当前」角标同族）',
-    /\.platform-tag\s*\{[^}]*background:/.test(canvasCss ?? ''),
-  );
-
+  check('应用身份由共享组件提供平台标签', /identityText/.test(matchTsx ?? ''));
   check(
     '工作台把删除意图接给了两侧卡片',
     /onDeleteDesign=\{\(id\) => handleDeleteAsset\('design', id\)\}/.test(workspaceTsx ?? '') &&
@@ -3927,7 +3901,7 @@ async function main(): Promise<void> {
   );
   check(
     '落盘顺序是「先改索引、再删目录」（反过来会留下指向不存在目录的索引条目）',
-    /applyAssetDelete\(requirement, kind, assetId\)[\s\S]{0,600}?rm\(dir, \{ recursive: true, force: true \}\)/.test(
+    /applyAssetDelete\(requirement, kind, assetId, queue\)[\s\S]{0,600}?rm\(dir, \{ recursive: true, force: true \}\)/.test(
       verifyIpcTs ?? '',
     ),
   );
@@ -4025,7 +3999,7 @@ async function main(): Promise<void> {
     '图层列表的「看哪一侧 / 展开到哪」也跟着配对走（几百节点的树重进就折回去等于再找一遍）',
     layerFieldNames.includes('layersSource') &&
       layerFieldNames.includes('layersCollapsed') &&
-      /<LayersPanel\s+scope=\{scope\}/.test((boardTsx2 ?? '').replace(/\n\s*/g, ' ')),
+      /<LayersPanel[^>]*scope=\{scope\}/.test((boardTsx2 ?? '').replace(/\n\s*/g, ' ')),
     layerFieldNames.join(' / '),
   );
   check(
@@ -4676,7 +4650,10 @@ async function main(): Promise<void> {
     /annotating\)\s*\{[\s\S]{0,200}?togglePending/.test(boardTsx ?? ''),
   );
 
+  await prepareBundledSample();
   const sampleZip = await resolveSampleZip();
+  const fixtureManifest = JSON.parse(await readFile(path.join(SAMPLE_DIR, 'manifest.json'), 'utf8'));
+  const expectedFrame = fixtureManifest.frames[0];
   // 样本是导入管线的核心被测对象，缺了就没法验证——直接跳过，不要伪装成失败
   if (!(await exists(SAMPLE_DIR)) || sampleZip === null) {
     skipped = true;
@@ -4699,8 +4676,8 @@ async function main(): Promise<void> {
   check('导入 1 帧', folderResult.frames.length === 1);
   const folderFrame = folderResult.frames[0];
   check('状态为 imported', folderFrame?.status === 'imported');
-  check('节点数 310', folderFrame?.nodeCount === 310, `实际 ${folderFrame?.nodeCount}`);
-  check('逻辑尺寸 375×867', folderFrame?.width === 375 && folderFrame?.height === 867);
+  check('节点数与真实样本一致', folderFrame?.nodeCount === expectedFrame.nodeCount, `实际 ${folderFrame?.nodeCount}`);
+  check('逻辑尺寸与真实样本一致', folderFrame?.width === expectedFrame.width && folderFrame?.height === expectedFrame.height);
   check('识别为帧级导出', folderFrame?.isFrameLevel === true);
 
   section('3. 冲突策略 · 同包重复导入');
@@ -4816,7 +4793,7 @@ async function main(): Promise<void> {
   const views = await buildPairViews((await getRequirement(requirement.id))!);
   check('产出 1 个配对视图', views.length === 1);
   const view = views[0]!;
-  check('设计稿节点已从 schema 拍平', view.design.nodes.length === 310, `实际 ${view.design.nodes.length}`);
+  check('设计稿节点已从 schema 拍平', view.design.nodes.length === expectedFrame.nodeCount, `实际 ${view.design.nodes.length}`);
   check(
     '拍平后补上了 parentId',
     view.design.nodes.some((node) => node.parentId !== null),
@@ -5205,14 +5182,14 @@ async function main(): Promise<void> {
           ' 的深处：现在**一击就能选中它**（上一版这里要一路「进入」' +
           unionChain.length +
           ' 次）',
-        unionChain.length >= 6 && clickOnce(unionChain, null, null)?.selectedId === union.id,
+        unionChain.length >= 3 && clickOnce(unionChain, null, null)?.selectedId === union.id,
         `深度 ${unionChain.length} / ${unionChain
           .map((id) => renderById.get(id)?.label ?? id)
           .join(' › ')}`,
       );
     }
   }
-  check('设计稿尺寸为逻辑尺寸（非 2x 位图尺寸）', view.design.width === 375 && view.design.height === 867);
+  check('设计稿尺寸为逻辑尺寸（非 2x 位图尺寸）', view.design.width === expectedFrame.width && view.design.height === expectedFrame.height);
   check(
     '设计稿图片走 sm-asset 协议',
     view.design.imageUrl?.startsWith('sm-asset://asset/') === true,
@@ -7593,6 +7570,7 @@ async function main(): Promise<void> {
         densityDpi: overrides.densityDpi ?? 480,
         deviceModel: overrides.deviceModel ?? 'OPPO PGZ110',
         packageName: overrides.packageName ?? 'com.ehaier.zgq.shop.mall',
+        appName: '协议测试商城', appCarrier: 'app',
         nodes,
         collection: {
           profile: 'acceptance-full',

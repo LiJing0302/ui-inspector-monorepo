@@ -76,6 +76,8 @@ const verify: VerifyApi = {
   getRequirement: (id: string): Promise<RequirementMeta | null> =>
     ipcRenderer.invoke('verify:req-get', id),
 
+  getDesignView: input => ipcRenderer.invoke('verify:design-view', input),
+
   saveFigmaPlugin: (): Promise<boolean> => ipcRenderer.invoke('verify:save-figma-plugin'),
 
   pickImportPath: (): Promise<string | null> => ipcRenderer.invoke('verify:pick-import-path'),
@@ -187,6 +189,16 @@ const bridge: BridgeApi = {
 };
 
 const api: MirrorApi = {
+  design2code: {
+    getFlowState: () => ipcRenderer.invoke('design2code:get-flow'),
+    processDesign: input => ipcRenderer.invoke('design2code:process', input),
+    applyCorrection: input => ipcRenderer.invoke('design2code:correct', input),
+    freezeBaseline: input => ipcRenderer.invoke('design2code:freeze', input),
+    reviseBaseline: input => ipcRenderer.invoke('design2code:revise', input),
+    advanceFlow: input => ipcRenderer.invoke('design2code:advance', input),
+    setImportTarget: target => ipcRenderer.invoke('design2code:target', target),
+    onState: listener => subscribe('design2code:state', listener),
+  },
   startSource: (opts: StartSourceOptions): Promise<IPhoneSession | void> =>
     ipcRenderer.invoke('start-source', opts),
 

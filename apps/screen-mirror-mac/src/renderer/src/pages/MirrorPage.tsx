@@ -32,7 +32,7 @@ const TOUCH_UP = 1;
 const TOUCH_MOVE = 2;
 const TOUCH_CANCEL = 3;
 
-const MirrorPage: React.FC = () => {
+const MirrorPage: React.FC<{ embedded?: boolean; active?: boolean }> = ({ embedded = false, active = true }) => {
   const [source, setSource] = useState<MirrorSource>('iphone');
   const [addresses, setAddresses] = useState<NetworkAddress[]>([]);
   const [iphoneAddress, setIphoneAddress] = useState('');
@@ -159,7 +159,7 @@ const MirrorPage: React.FC = () => {
     };
 
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (source !== 'android' || isFormElement(event.target) || event.isComposing) return;
+      if (!active || source !== 'android' || isFormElement(event.target) || event.isComposing) return;
       const keyCode = ANDROID_KEY_CODES[event.key];
       if (keyCode !== undefined) {
         event.preventDefault();
@@ -173,7 +173,7 @@ const MirrorPage: React.FC = () => {
     };
 
     const onKeyUp = (event: KeyboardEvent): void => {
-      if (source !== 'android' || isFormElement(event.target) || event.isComposing) return;
+      if (!active || source !== 'android' || isFormElement(event.target) || event.isComposing) return;
       const keyCode = ANDROID_KEY_CODES[event.key];
       if (keyCode !== undefined) {
         event.preventDefault();
@@ -187,7 +187,7 @@ const MirrorPage: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [sendAndroidControl, sendKey, source]);
+  }, [active, sendAndroidControl, sendKey, source]);
 
   // ---- 启停 ----
   const stopSource = useCallback(async () => {
@@ -269,9 +269,9 @@ const MirrorPage: React.FC = () => {
       <header className="topbar">
         <div className="topbar-left">
           <div className="brand">UI 验收助手</div>
-          <button className="verify-entry" onClick={handleOpenVerify} title="打开设计稿验收窗口">
+          {!embedded && <button className="verify-entry" onClick={handleOpenVerify} title="打开设计稿验收窗口">
             设计验收 →
-          </button>
+          </button>}
         </div>
         <div className="source-switch">
           <button

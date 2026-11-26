@@ -1,3 +1,4 @@
+import type { Design2CodeApi } from '@ui-inspector/protocol';
 /**
  * 主进程 ↔ 渲染层 IPC 契约
  *
@@ -212,6 +213,8 @@ export type H264Payload = Uint8Array;
 
 /** 单帧导入结果 */
 export interface ImportFrameResult {
+  /** 入库成功或跳过时对应的设计素材 ID。 */
+  assetId?: string;
   frameId: string;
   name: string;
   nodeCount: number;
@@ -426,6 +429,7 @@ export interface VerifyApi {
   updateRequirement(input: UpdateRequirementInput): Promise<RequirementMeta>;
   deleteRequirement(id: string): Promise<void>;
   getRequirement(id: string): Promise<RequirementMeta | null>;
+  getDesignView(input: { requirementId: string; assetId: string }): Promise<SideData<DesignNode>>;
 
   /** 打开系统选择框挑 zip / 文件夹；取消返回 null */
   saveFigmaPlugin(): Promise<boolean>;
@@ -545,6 +549,7 @@ export interface BridgeApi {
 }
 
 export interface MirrorApi {
+  design2code: Design2CodeApi;
   startSource(opts: StartSourceOptions): Promise<IPhoneSession | void>;
   stopSource(): Promise<void>;
   sendAndroidControl(command: AndroidControlCommand): Promise<void>;

@@ -48,7 +48,7 @@ async function verifyBridge(port) {
       // Frames > 32 bytes exercise ws's unmask implementation in the packaged process.
       ws.send(JSON.stringify(payload));
     });
-    const welcome = await exchange({ type: 'hello', protocol: 1, plugin: { name: 'packaged smoke test', version: '1.0.0' } });
+    const welcome = await exchange({ type: 'hello', protocol: 2, plugin: { name: 'packaged smoke test', version: '1.0.0' } });
     assert.equal(welcome.type, 'welcome');
     const result = await exchange({ type: 'list-requirements', padding: 'x'.repeat(80) });
     assert.equal(result.type, 'requirements');

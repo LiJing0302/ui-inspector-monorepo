@@ -399,6 +399,15 @@ export function registerVerifyIpc(
     getRequirement(id),
   );
 
+  ipcMain.handle('verify:design-view', async (_event, input: { requirementId: string; assetId: string }) => {
+    const requirement = await getRequirement(input.requirementId);
+    const design = requirement?.designAssets.find((asset) => asset.id === input.assetId);
+    if (!design) throw new Error('设计素材不存在');
+    return { width: design.width, height: design.height, imageLabel: design.name,
+      imageUrl: assetUrl(requirement!.id, 'design', design.id, design.screenshotFile),
+      nodes: await loadDesignNodes(requirement!.id, design) };
+  });
+
   ipcMain.handle('verify:req-create', async (_event, input: CreateRequirementInput): Promise<RequirementMeta> => {
     const feishu = input.feishu ? await validateFeishuLink(input.feishu) : undefined;
     return createRequirement({ ...input, feishu });

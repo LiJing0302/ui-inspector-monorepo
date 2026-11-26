@@ -12,7 +12,7 @@ import JSZip from 'jszip';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const dist = path.join(root, 'dist');
-const outDir = path.join(root, '.smoke-out');
+const outDir = process.env.FIGMA_SMOKE_OUT || path.join(root, '.smoke-out');
 
 let idSeq = 0;
 const registry = new Map();
@@ -186,6 +186,12 @@ const pageNode = {
 registry.set('page-1', pageNode);
 section.parent = pageNode;
 
+// 两个节点引用同一图片，验证按 hash 去重并保留节点引用。
+for (let i = 0; i < 2; i++) {
+  homePage.children.push(makeNode({ name: `素材${i}`, type: 'RECTANGLE', parent: homePage,
+    extra: { fills: [{ type: 'IMAGE', imageHash: 'aabb1234', scaleMode: 'FILL' }] } }, homePage.absoluteBoundingBox));
+}
+let imageReads = 0;
 const posted = [];
 const handlers = {};
 const figma = {
@@ -202,6 +208,10 @@ const figma = {
     handlers[name] = cb;
   },
   async loadAllPagesAsync() {},
+  getImageByHash(hash) {
+    if (hash !== 'aabb1234') return null;
+    return { async getBytesAsync() { imageReads++; return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2]); } };
+  },
   async getNodeByIdAsync(id) {
     return registry.get(id) ?? null;
   },
@@ -283,7 +293,7 @@ await figma.ui.onmessage({
     format: 'PNG',
     withScreenshot: true,
     includeHidden: false,
-    includeImageFills: false,
+    includeImageFills: true,
     includeNestedFrames: false,
     includePreview: true,
   },
@@ -455,9 +465,9 @@ assert(
 assert(
   /withScreenshot: true/.test(uiTs) &&
     /includeHidden: false/.test(uiTs) &&
-    /includeImageFills: false/.test(uiTs) &&
+    /includeImageFills: true/.test(uiTs) &&
     /includePreview: false/.test(uiTs),
-  '仅默认导出设计稿截图，其余附加选项关闭',
+  '默认导出截图与图片素材，隐藏节点和预览关闭',
 );
 // 「节点层级上限」已移除：验收比的是完整层级，被裁过的子树会让「少一个节点」
 // 与「设计稿本来就没有」分不开，所以固定全量导出，不再给出口。
@@ -526,10 +536,15 @@ assert(manifest.frames[0].type === 'FRAME', 'manifest 记录了根节点类型')
 assert(manifest.frames[0].path === 'Section A/首页', `manifest 记录了根节点路径（实际 ${manifest.frames[0].path}）`);
 assert(manifest.frames[0].width === 375 && manifest.frames[0].height === 812, '设计稿尺寸 375×812');
 assert(manifest.exportScale === 2, '截图倍率记录为 2');
+assert(manifest.assets.aabb1234 === 'assets/aabb1234.png', '素材索引按 hash 指向原文件');
+assert(imageReads === 1, '相同 hash 的图片只读取一次');
+assert(!!zip.file('assets/aabb1234.png'), '图片原文件已打包');
 
 const schemaText = await zip.file(manifest.frames[0].schemaFile).async('string');
 const schema = JSON.parse(schemaText);
 assert(schema.tree.rect.x === 0 && schema.tree.rect.y === 0, '根节点 rect 相对自身为 (0,0)');
+
+assert(schema.tree.children.filter(c => c.name.startsWith('素材')).every(c => c.fills[0].imageHash === 'aabb1234'), '两个节点保留相同 imageHash');
 
 const header = schema.tree.children.find((c) => c.name === 'Header');
 assert(!!header, '存在 Header 子节点');

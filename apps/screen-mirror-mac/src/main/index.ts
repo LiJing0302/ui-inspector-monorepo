@@ -12,6 +12,7 @@ import { installSmAssetProtocol } from './protocol';
 import { initWorkspace } from './store/workspace';
 import { startFeishuSync } from './feishu/sync';
 import { loadFeishuEnvironment } from './feishu/credentials';
+import { registerDesign2CodeIpc } from './design2code/flow';
 import { registerVerifyIpc } from './verifyIpc';
 import { InspectorBridge } from './inspector/inspectorBridge';
 import type {
@@ -154,6 +155,8 @@ function createVerifyWindow(): BrowserWindowType {
 
   verifyWindow.on('closed', () => {
     verifyWindow = null;
+    // 调试投屏窗仍在时，由它继续持有投屏会话。
+    if (!mainWindow || mainWindow.isDestroyed()) void enqueue(stopAll);
     // 直传通道跟着验收窗口走：窗口不在了就没必要继续开着回环端口
     void enqueue(() => designBridge?.stop());
     // 接收器同时要撤销可能挂着的「等待手机上传」，否则那个 Promise 会一直悬着
@@ -211,8 +214,8 @@ function pushAppSnapshotReceived(result: AppSnapshotReceived): void {
 }
 
 function pushVideoPacket(packet: VideoPacket): void {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('video-packet', packet);
+  for (const win of [mainWindow, verifyWindow]) {
+    if (win && !win.isDestroyed()) win.webContents.send('video-packet', packet);
   }
 }
 
@@ -354,6 +357,7 @@ app.whenReady().then(async () => {
 
   // 插件直传通道：单例。事件统一转成 bridge:event 推给验收窗口
   designBridge = new DesignBridge();
+  registerDesign2CodeIpc(designBridge);
   designBridge.onEvent = (event) => pushBridgeEvent(event);
   registerBridgeIpc(designBridge, (enabled) => {
     bridgeUserEnabled = enabled;

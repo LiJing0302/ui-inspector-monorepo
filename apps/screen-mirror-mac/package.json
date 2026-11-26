@@ -38,7 +38,8 @@
     "test:feishu-client": "esbuild scripts/feishu-client-test.ts --bundle --platform=node --format=esm --outfile=.smoke/feishu-client-test.mjs --log-level=warning && node .smoke/feishu-client-test.mjs",
     "test:feishu-integration": "esbuild scripts/feishu-restart-worker.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --alias:@shared=./src/types --external:electron --outfile=.smoke/feishu-restart-worker.mjs --log-level=warning && esbuild scripts/feishu-integration.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --alias:@shared=./src/types --external:electron --external:ws \"--external:@yume-chan/*\" --outfile=.smoke/feishu-integration.mjs --log-level=warning && electron .smoke/feishu-integration.mjs",
     "test:manual-integration": "esbuild scripts/manual-acceptance-integration.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --alias:@shared=./src/types --external:electron --external:ws \"--external:@yume-chan/*\" --outfile=.smoke/manual-integration.mjs --log-level=warning && electron .smoke/manual-integration.mjs",
-    "test:sdk-receiver": "esbuild scripts/sdk-receiver-integration.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --alias:@shared=./src/types --alias:react-native=../../packages/react-native-ui-acceptance/scripts/fixtures/acceptance-rn.ts --external:electron --outfile=.smoke/sdk-receiver.mjs --log-level=warning && electron .smoke/sdk-receiver.mjs"
+    "test:sdk-receiver": "esbuild scripts/sdk-receiver-integration.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --alias:@shared=./src/types --alias:react-native=../../packages/react-native-ui-acceptance/scripts/fixtures/acceptance-rn.ts --external:electron --outfile=.smoke/sdk-receiver.mjs --log-level=warning && electron .smoke/sdk-receiver.mjs",
+    "test:design2code": "esbuild scripts/design2code-smoke.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --alias:@shared=./src/types --external:electron --external:ws --outfile=.smoke/design2code.mjs --log-level=warning && electron .smoke/design2code.mjs"
   },
   "build": {
     "appId": "com.ehaier.screenmirror.mac",
@@ -87,6 +88,7 @@
     "livekit-server-sdk": "2.15.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "ws": "^8.21.3"
+    "ws": "^8.21.3",
+    "@ui-inspector/design2code-core": "workspace:*"
   }
 }

@@ -4,6 +4,7 @@ import type {
   ExportOptions,
   FrameBrief,
   FrameMeta,
+  SchemaNode,
   PageBrief,
   PluginToUIMessage,
   SelectionGranularity,
@@ -14,6 +15,27 @@ import { PREVIEW_FILE_NAME, renderPreviewHtml } from './preview';
 
 const SCREENSHOT_DIR = 'screenshots';
 const SCHEMA_DIR = 'schema';
+
+/** 根据原始字节识别格式；未知格式保留原字节并使用 bin 后缀。 */
+function imageExtension(bytes: Uint8Array): string {
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpg';
+  if (String.fromCharCode(...bytes.slice(0, 3)) === 'GIF') return 'gif';
+  if (String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP') return 'webp';
+  return 'bin';
+}
+
+function imageHashes(root: SchemaNode): Set<string> {
+  const hashes = new Set<string>();
+  const visit = (node: SchemaNode): void => {
+    for (const paint of [...(node.fills ?? []), ...(node.strokes ?? [])]) {
+      if (paint.type === 'IMAGE' && paint.imageHash) hashes.add(paint.imageHash);
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(root);
+  return hashes;
+}
 
 const CONTAINER_TYPES = new Set(['FRAME', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE', 'SECTION']);
 
@@ -183,6 +205,7 @@ function buildReadme(manifest: ExportManifest): string {
     'manifest.json           # 所有导出单元的索引',
     `screenshots/*.png        # 截图（像素尺寸 = 导出单元尺寸 × ${manifest.exportScale}）`,
     'schema/*.json           # 对应导出单元的节点树',
+    'assets/*                # 图片填充原文件；manifest.assets 按 imageHash 索引',
     `${PREVIEW_FILE_NAME}             # 可视化预览（解压后双击打开）`,
     '```',
     '',
@@ -230,6 +253,7 @@ async function exportFrames(options: ExportOptions): Promise<void> {
     exportScale: options.scale,
     imageFormat: options.format,
     frames: [],
+    assets: {},
   };
 
   const usedNames = new Set<string>();
@@ -291,6 +315,19 @@ async function exportFrames(options: ExportOptions): Promise<void> {
         includeImageFills: options.includeImageFills,
       },
     );
+
+    // 同一图片可能被多个节点或页面引用，按 hash 只取一次原文件。
+    for (const hash of imageHashes(schema.tree)) {
+      if (Object.prototype.hasOwnProperty.call(manifest.assets, hash)) continue;
+      if (!/^[a-zA-Z0-9_-]+$/.test(hash)) throw new Error(`图片素材标识无效：${hash}`);
+      const image = figma.getImageByHash(hash);
+      if (!image) throw new Error(`无法读取图片素材 ${hash}，请检查文件权限后重试`);
+      const bytes = await image.getBytesAsync();
+      if (!bytes.byteLength) throw new Error(`图片素材 ${hash} 内容为空`);
+      const assetPath = `assets/${hash}.${imageExtension(bytes)}`;
+      zip.file(assetPath, bytes, { compression: 'STORE' });
+      Object.defineProperty(manifest.assets!, hash, { value: assetPath, enumerable: true, configurable: true });
+    }
 
     const schemaPath = `${SCHEMA_DIR}/${base}.json`;
     zip.file(schemaPath, JSON.stringify(schema, null, 2), { compression: 'DEFLATE' });

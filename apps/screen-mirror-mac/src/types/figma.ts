@@ -205,6 +205,8 @@ export interface FigmaManifest {
   exportScale: number;
   imageFormat: 'PNG' | 'JPG' | string;
   frames: FigmaFrameMeta[];
+  /** 新版插件提供；旧包没有此字段。 */
+  assets?: Record<string, string>;
 }
 
 /**

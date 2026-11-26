@@ -5,6 +5,8 @@ import { buildNodeTree, type RenderNode, type RenderTree, type VerifySource } fr
 import { modsOf, type ClickMods, type PickPoint } from '../lib/selection';
 
 interface NodeCanvasProps {
+  /** 开发模式的只读展示层；校正操作由外部面板提交主进程。 */
+  overlay?: React.ReactNode;
   source: VerifySource;
   /** 设计稿 / 截图的原始宽高（逻辑像素，1:1 渲染，缩放交给 CanvasViewport） */
   width: number;
@@ -213,6 +215,7 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({
   onSelect,
   onHover,
   onClearSelection,
+  overlay,
 }) => {
   // 扁平节点表 → 父子树：只有嵌套 DOM 才能让 clipsContent 的 overflow 真正生效
   const tree = useMemo(() => buildNodeTree(nodes), [nodes]);
@@ -278,6 +281,7 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({
         <div className="frame-content" style={contentStyle} data-frame={source}>
           {!hasImage && <div className="mock-image" data-placeholder={imageLabel} />}
 
+          {overlay}
           <div className="nodes-layer">
             {tree.roots.map((node) => (
               <NodeLayer

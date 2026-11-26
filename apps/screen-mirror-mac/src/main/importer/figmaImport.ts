@@ -25,7 +25,7 @@ import type { DesignAssetMeta, RequirementMeta } from '../../types/verify';
 import { flattenFigmaTree, normalizeTextSamples } from '../../types/verify';
 import type { ConflictPolicy, ImportFrameResult, ImportResult } from '../../types/ipc';
 import { writeBinaryAtomic, writeFileAtomic, writeJsonAtomic } from '../store/atomic';
-import { designAssetDir } from '../store/paths';
+import { designAssetDir, designImageAssetPath } from '../store/paths';
 import { createId, getRequirement, mutateRequirement, timestamp } from '../store/workspace';
 import { findEntry, openFigmaPackage, openZipBuffer, type FigmaPackage } from './package';
 import { writeThumbnail } from './thumb';
@@ -46,6 +46,7 @@ interface PreparedFrame {
   isFrameLevel: boolean;
   /** 归一化文本指纹，供页面匹配用 */
   textSamples: string[];
+  imageAssets: Array<{ hash: string; fileName: string; bytes: Uint8Array }>;
 }
 
 function decodeJson<T>(bytes: Uint8Array, label: string): T {
@@ -126,7 +127,25 @@ async function prepareFrames(pkg: FigmaPackage, manifest: FigmaManifest): Promis
       flatNodes.map((node) => (node.type === 'TEXT' ? node.text?.characters : null)),
     );
 
+    const imageAssets: PreparedFrame['imageAssets'] = [];
+    // 旧包没有 assets 字段，继续按旧格式导入；新包必须包含所有声明的素材。
+    if (manifest.assets !== undefined) {
+      if (!manifest.assets || typeof manifest.assets !== 'object' || Array.isArray(manifest.assets)) throw new Error('图片素材索引无效');
+      const hashes = new Set(flatNodes.flatMap(node => [...(node.fills ?? []), ...(node.strokes ?? [])]
+        .filter(paint => paint.type === 'IMAGE' && paint.imageHash).map(paint => paint.imageHash!)));
+      for (const hash of hashes) {
+        if (!/^[a-zA-Z0-9_-]+$/.test(hash)) throw new Error(`图片素材标识无效：${hash}`);
+        const reference = Object.prototype.hasOwnProperty.call(manifest.assets, hash) ? manifest.assets[hash] : undefined;
+        if (typeof reference !== 'string' || !new RegExp(`^assets/${hash}\\.(png|jpg|gif|webp|bin)$`).test(reference)) throw new Error(`图片素材索引缺失或无效：${hash}`);
+        if (!pkg.entries.includes(reference)) throw new Error(`图片素材文件缺失：${reference}`);
+        const bytes = await pkg.read(reference);
+        if (!bytes?.byteLength) throw new Error(`图片素材文件为空：${reference}`);
+        imageAssets.push({ hash, fileName: reference.slice('assets/'.length), bytes });
+      }
+    }
+
     prepared.push({
+      imageAssets,
       meta,
       frameKey: frameKeyOf(meta.pageId, meta.id),
       schema,
@@ -163,6 +182,10 @@ async function writeFrame(
 
   const size = nativeImage.createFromPath(screenshotPath).getSize();
 
+  for (const image of frame.imageAssets) {
+    await writeBinaryAtomic(designImageAssetPath(requirementId, assetId, image.fileName), image.bytes);
+  }
+
   const meta: DesignAssetMeta = {
     id: assetId,
     requirementId,
@@ -179,6 +202,7 @@ async function writeFrame(
     pixelWidth: size.width || undefined,
     pixelHeight: size.height || undefined,
     isFrameLevel: frame.isFrameLevel,
+    imageAssets: Object.fromEntries(frame.imageAssets.map(image => [image.hash, image.fileName])),
     schemaFile: 'schema.json',
     screenshotFile: screenshotName,
     thumbnailFile: 'thumb.png',
@@ -212,6 +236,7 @@ async function runImport(
   pkg: FigmaPackage,
   sourcePath: string,
   conflict: ConflictPolicy,
+  development = false,
 ): Promise<ImportResult> {
   let declaredFileName = '';
   let prepared: PreparedFrame[];
@@ -219,6 +244,7 @@ async function runImport(
     const { manifest } = await readManifest(pkg);
     declaredFileName = manifest.fileName || '';
     prepared = await prepareFrames(pkg, manifest);
+    if (development && (prepared.length !== 1 || !prepared[0].isFrameLevel)) throw new Error('开发模式只允许导入一张完整 Figma 页面，请仅选中一个页面 Frame');
   } catch (error) {
     // 整包拒绝：此时尚未写入任何文件
     return { packageName: pkg.name, sourcePath, frames: [], fatal: (error as Error).message };
@@ -229,7 +255,7 @@ async function runImport(
     return { packageName: pkg.name, sourcePath, frames: [], fatal: `需求不存在：${requirementId}` };
   }
 
-  const existingByKey = new Map(requirement.designAssets.map((asset) => [asset.frameKey, asset]));
+  const existingByKey = new Map((development ? [] : requirement.designAssets).map((asset) => [asset.frameKey, asset]));
   const results: ImportFrameResult[] = [];
   const succeeded: DesignAssetMeta[] = [];
   const packageName = declaredFileName || pkg.name;
@@ -245,6 +271,7 @@ async function runImport(
         width: frame.meta.width,
         height: frame.meta.height,
         status: 'skipped',
+        assetId: existing.id,
         isFrameLevel: frame.isFrameLevel,
         reason: '同 frameId 已存在，按「跳过」处理',
       });
@@ -268,6 +295,7 @@ async function runImport(
         width: meta.width,
         height: meta.height,
         status: existing ? 'replaced' : 'imported',
+        assetId,
         isFrameLevel: meta.isFrameLevel,
       });
     } catch (error) {
@@ -287,7 +315,7 @@ async function runImport(
   if (succeeded.length > 0) {
     await mutateRequirement(requirementId, (target: RequirementMeta) => {
       for (const meta of succeeded) {
-        const index = target.designAssets.findIndex((asset) => asset.frameKey === meta.frameKey);
+        const index = development ? -1 : target.designAssets.findIndex((asset) => asset.frameKey === meta.frameKey);
         if (index >= 0) target.designAssets[index] = meta;
         else target.designAssets.push(meta);
       }
@@ -331,6 +359,7 @@ export async function importFigmaPackageFromBytes(
   bytes: Uint8Array,
   fileName: string,
   conflict: ConflictPolicy,
+  development = false,
 ): Promise<ImportResult> {
   const sourcePath = `figma-plugin:${fileName}`;
 
@@ -346,5 +375,5 @@ export async function importFigmaPackageFromBytes(
     };
   }
 
-  return runImport(requirementId, pkg, sourcePath, conflict);
+  return runImport(requirementId, pkg, sourcePath, conflict, development);
 }

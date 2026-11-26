@@ -34,6 +34,12 @@ export function designAssetDir(requirementId: string, assetId: string): string {
   return path.join(requirementDir(requirementId), 'design', assetId);
 }
 
+/** 设计稿的图片填充原文件。 */
+export function designImageAssetPath(requirementId: string, assetId: string, fileName: string): string {
+  if (!isSafeSegment(fileName)) throw new Error('素材文件名不安全');
+  return path.join(designAssetDir(requirementId, assetId), 'assets', fileName);
+}
+
 /** App 快照目录：meta.json / nodes.json / screenshot.png / thumb.png */
 export function appSnapshotDir(requirementId: string, snapshotId: string): string {
   return path.join(requirementDir(requirementId), 'app', snapshotId);
@@ -140,4 +146,19 @@ export function isSafeSegment(segment: string): boolean {
   if (segment.includes('/') || segment.includes('\\')) return false;
   if (segment.includes('\0')) return false;
   return true;
+}
+
+/** 开发页当前设计的指针与每份素材独立的流程文件，替换时保留历史基线。 */
+export function developmentCurrentPath(): string { return path.join(workspaceRoot(), 'development-current.json'); }
+export function design2codePath(requirementId: string, assetId: string, file: 'flow.json' | 'draft.json' | 'schema.json'): string {
+  if (![requirementId, assetId].every(isSafeSegment)) throw new Error('开发素材标识无效');
+  return path.join(requirementDir(requirementId), 'design2code', assetId, file);
+}
+export function designBaselinePath(requirementId: string, assetId: string, version: number): string {
+  if (![requirementId, assetId].every(isSafeSegment) || !Number.isSafeInteger(version) || version < 1) throw new Error('基线版本无效');
+  return path.join(requirementDir(requirementId), 'design2code', assetId, 'baselines', `v${version}.json`);
+}
+export function designSchemaPath(requirementId: string, assetId: string): string {
+  if (![requirementId, assetId].every(isSafeSegment)) throw new Error('开发素材标识无效');
+  return path.join(designAssetDir(requirementId, assetId), 'schema.json');
 }

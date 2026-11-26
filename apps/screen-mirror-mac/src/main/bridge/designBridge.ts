@@ -1,3 +1,4 @@
+import { developmentService } from '../design2code/baseline';
 /**
  * Figma 插件直传通道：跑在 Mac 应用主进程里的 WebSocket 回环服务。
  *
@@ -45,7 +46,7 @@ import {
   type BridgeStatus,
 } from '../../types/bridge';
 import { importFigmaPackageFromBytes } from '../importer/figmaImport';
-import { getRequirement, listRequirements } from '../store/workspace';
+import { getOrCreateDevelopmentRequirement, getRequirement, listRequirements } from '../store/workspace';
 
 /**
  * 握手 Origin 白名单。
@@ -70,6 +71,7 @@ export function isAllowedOrigin(origin: string | undefined): boolean {
 }
 
 interface UploadState {
+  development: boolean;
   requirementId: string;
   fileName: string;
   conflict: BridgeConflictPolicy;
@@ -135,6 +137,11 @@ export class DesignBridge {
   /** 状态变化 / 导入完成的统一出口，由 index.ts 接到渲染层 */
   onEvent: (event: BridgeEvent) => void = () => {};
 
+  private importTarget: 'develop' | 'verify' = 'verify';
+  setImportTarget(target: 'develop' | 'verify'): void {
+    this.importTarget = target;
+    for (const session of this.sessions) if (session.helloed) this.send(session, { type: 'import-target', target });
+  }
   private server: Server | null = null;
   private wss: WebSocketServer | null = null;
   private sessions = new Set<ClientSession>();
@@ -295,7 +302,7 @@ export class DesignBridge {
       case 'list-requirements': {
         if (!this.requireHello(session)) return;
         const requirements = await listRequirements();
-        this.send(session, { type: 'requirements', items: requirements.map(toBrief) });
+        this.send(session, { type: 'requirements', items: requirements.map(toBrief), target: this.importTarget });
         return;
       }
 
@@ -332,6 +339,7 @@ export class DesignBridge {
     session.helloed = true;
     this.send(session, {
       type: 'welcome',
+      target: this.importTarget,
       protocol: BRIDGE_PROTOCOL_VERSION,
       app: 'UI 验收助手',
       version: app.getVersion(),
@@ -355,7 +363,7 @@ export class DesignBridge {
       return;
     }
 
-    const { requirementId, fileName, byteLength, conflict } = message;
+    let { requirementId, fileName, byteLength, conflict } = message;
 
     if (conflict !== 'skip' && conflict !== 'replace') {
       this.sendError(session, 'bad-request', `不认识的冲突策略：${String(conflict)}`);
@@ -374,6 +382,11 @@ export class DesignBridge {
       return;
     }
 
+    // 未指定需求时进入开发模式的单页容器；验收模式仍可显式指定需求。
+    const development = this.importTarget === 'develop' || !requirementId;
+    if (development) requirementId = undefined;
+    if (!requirementId) requirementId = (await getOrCreateDevelopmentRequirement()).id;
+
     // 先确认需求存在再让客户端上传，避免几 MB 白传
     const requirement = await getRequirement(requirementId);
     if (!requirement) {
@@ -382,6 +395,7 @@ export class DesignBridge {
     }
 
     session.upload = {
+      development,
       requirementId,
       fileName: fileName || 'figma-export.zip',
       conflict,
@@ -421,12 +435,9 @@ export class DesignBridge {
 
     try {
       const bytes = Buffer.concat(upload.chunks, upload.byteLength);
-      const result = await importFigmaPackageFromBytes(
-        upload.requirementId,
-        bytes,
-        upload.fileName,
-        upload.conflict,
-      );
+      const result = upload.development
+        ? (await developmentService.importPackage(bytes, upload.fileName)).result
+        : await importFigmaPackageFromBytes(upload.requirementId, bytes, upload.fileName, upload.conflict);
 
       const requirement = await getRequirement(upload.requirementId);
       const tally = { imported: 0, replaced: 0, skipped: 0, failed: 0 };
@@ -436,6 +447,7 @@ export class DesignBridge {
         requirementId: upload.requirementId,
         requirementName: requirement?.name ?? '',
         packageName: result.packageName || upload.fileName,
+        assetIds: result.frames.flatMap(frame => frame.assetId ? [frame.assetId] : []),
         importedAt: new Date().toISOString(),
         ...tally,
         fatal: result.fatal,
